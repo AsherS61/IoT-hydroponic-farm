@@ -100,6 +100,7 @@ def run_live(cfg: dict, once: bool) -> None:
                                "cmd_to_image_ms": round(rtt_ms, 1) if rtt_ms else None,
                                "transfer_ms": round(rtt_ms - cap_ms, 1) if rtt_ms and cap_ms else None,
                                "jpeg_bytes": len(fr.jpeg)}
+                    timings = {k: v for k, v in timings.items() if v is not None}
                     pipe.process(img, fr.frame_id, save_raw_jpeg=fr.jpeg, timings=timings)
             if once:
                 break
