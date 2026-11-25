@@ -1,0 +1,17 @@
+# sudo cp deploy/terrarium.service /etc/systemd/system/ && sudo systemctl enable --now terrarium
+# Put MQTT_PASSWORD=... in /etc/terrarium.env (chmod 600)
+[Unit]
+Description=Smart terrarium vision pipeline
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/IoT-hydroponic-farm/raspi
+EnvironmentFile=/etc/terrarium.env
+ExecStart=/home/pi/IoT-hydroponic-farm/raspi/.venv/bin/python -m terrarium.main
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

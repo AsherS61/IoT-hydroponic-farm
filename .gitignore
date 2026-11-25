@@ -1,0 +1,18 @@
+# secrets
+esp32-cam/include/config.h
+esp32-cam/.pio/
+esp32-controller/include/config.h
+esp32-controller/.pio/
+*.env
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# runtime data (large / regenerated)
+raspi/data/raw/*
+!raspi/data/raw/.gitkeep
+raspi/data/annotated/
+raspi/logs/*
+!raspi/logs/.gitkeep

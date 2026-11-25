@@ -1,0 +1,6 @@
+paho-mqtt>=2.0
+opencv-python-headless>=4.8   # use opencv-python on a laptop for the GUI tools (calibrate/tune_hsv/label)
+numpy
+pyyaml
+scikit-learn
+matplotlib

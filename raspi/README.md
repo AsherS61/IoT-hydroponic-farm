@@ -1,0 +1,66 @@
+# raspi — gateway, MQTT broker and vision model
+
+The Pi runs Mosquitto, asks the ESP32-CAM for a frame every `capture.interval_s`, receives the
+JPEG over MQTT, measures the green area in each of the 8 planting holes (OpenCV HSV
+segmentation) and classifies each hole as `empty | seedling | vegetative | mature`.
+Results are logged to `logs/*.jsonl` and published back to MQTT.
+
+The "model" is a set of area thresholds (cm²) fitted on labelled images — see *Training* below.
+Design rationale: `../CONTEXT/camera-ai-plan.md`.
+
+## Layout
+```
+terrarium/      pipeline package
+  config.py       config.yaml + tuned.yaml loader
+  vision.py       HSV green mask, per-hole area/coverage, annotated image
+  stage.py        thresholds -> stage, K-reading smoothing
+  mqtt_camera.py  capture cmd -> meta + JPEG pairing (paho-mqtt v2)
+  events.py       emit() -> logs/*.jsonl + MQTT, alerts
+  dataset.py      labels/sessions/split helpers
+  main.py         main loop (live or --image offline)
+tools/          calibrate, tune_hsv, label, fit_thresholds, evaluate, bench_mqtt
+config/         config.yaml (defaults), tuned.yaml (written by tools), rois.json (calibration)
+deploy/         mosquitto.conf, terrarium.service
+data/           raw/ annotated/ (git-ignored), labels.csv, sessions.csv, split.json
+logs/  reports/
+```
+
+## Install
+```sh
+cd raspi
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt      # on a laptop use opencv-python instead of -headless for the GUI tools
+export MQTT_PASSWORD=...             # never commit it
+```
+Broker: `sudo apt install mosquitto mosquitto-clients`, copy `deploy/mosquitto.conf` to
+`/etc/mosquitto/conf.d/terrarium.conf`, create the user with `mosquitto_passwd`, restart.
+
+## Run
+```sh
+python -m terrarium.main --image data/raw/        # offline, no hardware
+python -m terrarium.main --once                   # one live capture
+python -m terrarium.main                          # loop (or install deploy/terrarium.service)
+```
+
+## Training workflow (all commands from `raspi/`)
+1. **Calibrate** (once per camera position): photo with a ruler on the lid →
+   `python -m tools.calibrate data/raw/<ruler>.jpg --ref-cm 10` → writes `config/rois.json`.
+   (`config/rois.json` currently holds placeholder values from `rois.example.json`.)
+2. **Tune HSV**: `python -m tools.tune_hsv data/raw/` → `s` saves to `config/tuned.yaml`.
+3. **Collect**: set `capture.interval_s: 60`, run `python -m terrarium.main`. Give every plant an ID,
+   move plants between holes between sessions, vary lighting. Record each session in
+   `data/sessions.csv` (`session_id,start,end,hole,plant_id,variety`, times like `2026-11-26T10:00:00`).
+4. **Label**: `python -m tools.label --every 5` → keys `0-3`, `s` skip, `b` back → `data/labels.csv`.
+5. **Fit**: `python -m tools.fit_thresholds` → plant-level 60/40 split (`data/split.json`),
+   grid-searches `t0<t1<t2` on the fit split, saves to `config/tuned.yaml`.
+6. **Evaluate**: `python -m tools.evaluate` → `reports/metrics.md`, `confusion_matrix.png`,
+   `gallery/{correct,incorrect}.jpg` (test split only).
+7. **FPS / latency** (camera online): `python -m tools.bench_mqtt -n 100` and `--burst -n 30`.
+
+## Outputs
+| File / topic | Content |
+|---|---|
+| `logs/growth.jsonl`, `terrarium/camera/growth` | per hole, every cycle: area_cm2, coverage, yellow_ratio, stage |
+| `logs/events.jsonl` | stage changes and per-cycle timings |
+| `logs/alerts.jsonl`, `terrarium/alerts` | "Hole #N ready to harvest", camera offline |
+| `data/annotated/<frame_id>.jpg` | ROIs, leaf contours and per-hole labels |

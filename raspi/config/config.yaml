@@ -1,0 +1,59 @@
+# Default configuration for the Raspberry Pi pipeline.
+# Values written by the tools (tune_hsv.py, fit_thresholds.py) go to
+# config/tuned.yaml, which is deep-merged on top of this file.
+# Calibration (px_per_cm + hole ROIs) lives in config/rois.json (calibrate.py).
+
+mqtt:
+  host: localhost          # Mosquitto runs on the Pi itself
+  port: 1883
+  username: terrarium
+  password_env: MQTT_PASSWORD   # password is read from this env var, never committed
+  client_id: terrarium-pi
+  publish_results: true    # emit() also publishes results to MQTT (rubric 10)
+
+topics:
+  cmd: terrarium/camera/cmd         # Pi -> ESP32-CAM : capture command (JSON)
+  image: terrarium/camera/image     # ESP32-CAM -> Pi : raw JPEG bytes
+  meta: terrarium/camera/meta       # ESP32-CAM -> Pi : frame metadata (JSON)
+  status: terrarium/camera/status   # ESP32-CAM -> Pi : online/offline (retained, LWT)
+  growth: terrarium/camera/growth   # Pi -> server    : per-hole measurements every cycle
+  ai: terrarium/camera/ai           # Pi -> server    : AI service results
+  alerts: terrarium/alerts          # Pi -> server    : harvest ready / stress warnings
+
+capture:
+  interval_s: 900          # 15 min in production; use 60 during data collection
+  timeout_s: 10            # re-request a frame if nothing arrives in this time
+  retries: 1
+  flash: false             # GPIO4 flash LED; causes glare on wet leaves
+
+paths:                     # relative to the raspi/ folder
+  rois: config/rois.json
+  raw: data/raw
+  annotated: data/annotated
+  labels: data/labels.csv
+  sessions: data/sessions.csv
+  split: data/split.json
+  logs: logs
+  reports: reports
+
+vision:
+  blur: 5                  # Gaussian kernel (odd)
+  hsv_lower: [30, 40, 40]  # OpenCV H is 0-179
+  hsv_upper: [90, 255, 255]
+  yellow_lower: [15, 40, 40]
+  yellow_upper: [30, 255, 255]
+  open_kernel: 3
+  close_kernel: 5
+
+stage:
+  # area_cm2 cut points t0 < t1 < t2 -> empty | seedling | vegetative | mature
+  # Placeholder values: replace by running tools/fit_thresholds.py
+  thresholds_cm2: [1.0, 15.0, 100.0]
+  smoothing_k: 3           # a stage changes only after K consecutive agreeing readings
+
+ai:
+  enabled: false           # AI service (rubric 7.2) - not wired up yet
+  provider: none
+  model: ""
+  api_key_env: AI_API_KEY
+  timeout_s: 30
