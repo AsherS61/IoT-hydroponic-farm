@@ -1,6 +1,5 @@
 # secrets
-esp32-cam/include/config.h
-esp32-cam/.pio/
+Esp32-CAM/.pio/
 esp32-controller/include/config.h
 esp32-controller/.pio/
 *.env

@@ -4,6 +4,7 @@ The Pi runs Mosquitto, asks the ESP32-CAM for a frame every `capture.interval_s`
 JPEG over MQTT, measures the green area in each of the 8 planting holes (OpenCV HSV
 segmentation) and classifies each hole as `empty | seedling | vegetative | mature`.
 Results are logged to `logs/*.jsonl` and published back to MQTT.
+Camera topics and commands match the firmware in `../Esp32-CAM/src/main.cpp` (`esp32cam/*`).
 
 The "model" is a set of area thresholds (cm²) fitted on labelled images — see *Training* below.
 Design rationale: `../CONTEXT/camera-ai-plan.md`.
@@ -30,10 +31,12 @@ logs/  reports/
 cd raspi
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt      # on a laptop use opencv-python instead of -headless for the GUI tools
-export MQTT_PASSWORD=...             # never commit it
+export MQTT_PASSWORD=...             # only if you enable broker auth; never commit it
 ```
 Broker: `sudo apt install mosquitto mosquitto-clients`, copy `deploy/mosquitto.conf` to
-`/etc/mosquitto/conf.d/terrarium.conf`, create the user with `mosquitto_passwd`, restart.
+`/etc/mosquitto/conf.d/terrarium.conf`, then `sudo systemctl restart mosquitto`. It allows anonymous
+LAN clients to match the firmware default; the file explains how to turn on a login.
+Quick check: `mosquitto_sub -t "esp32cam/status" -v` and `mosquitto_pub -t esp32cam/cmd -m capture`.
 
 ## Run
 ```sh
@@ -55,7 +58,8 @@ python -m terrarium.main                          # loop (or install deploy/terr
    grid-searches `t0<t1<t2` on the fit split, saves to `config/tuned.yaml`.
 6. **Evaluate**: `python -m tools.evaluate` → `reports/metrics.md`, `confusion_matrix.png`,
    `gallery/{correct,incorrect}.jpg` (test split only).
-7. **FPS / latency** (camera online): `python -m tools.bench_mqtt -n 100` and `--burst -n 30`.
+7. **FPS / latency** (camera online): `python -m tools.bench_mqtt -n 100` (command → image → result)
+   and `--burst -n 30` (camera auto-captures as fast as it can, via `interval:1`).
 
 ## Outputs
 | File / topic | Content |

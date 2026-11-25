@@ -6,16 +6,17 @@
 mqtt:
   host: localhost          # Mosquitto runs on the Pi itself
   port: 1883
-  username: terrarium
+  username: null           # firmware connects without login by default; set both sides to enable auth
   password_env: MQTT_PASSWORD   # password is read from this env var, never committed
   client_id: terrarium-pi
   publish_results: true    # emit() also publishes results to MQTT (rubric 10)
 
 topics:
-  cmd: terrarium/camera/cmd         # Pi -> ESP32-CAM : capture command (JSON)
-  image: terrarium/camera/image     # ESP32-CAM -> Pi : raw JPEG bytes
-  meta: terrarium/camera/meta       # ESP32-CAM -> Pi : frame metadata (JSON)
-  status: terrarium/camera/status   # ESP32-CAM -> Pi : online/offline (retained, LWT)
+  # Camera topics must match ../Esp32-CAM/src/main.cpp
+  cmd: esp32cam/cmd                 # Pi -> ESP32-CAM : "capture" | "flash_on" | "flash_off" | "interval:<ms>"
+  image: esp32cam/image             # ESP32-CAM -> Pi : raw JPEG bytes
+  status: esp32cam/status           # ESP32-CAM -> Pi : online/offline (retained, LWT)
+  meta: null                        # optional JSON {frame_id, capture_ms, ...} before each image (firmware doesn't send it yet)
   growth: terrarium/camera/growth   # Pi -> server    : per-hole measurements every cycle
   ai: terrarium/camera/ai           # Pi -> server    : AI service results
   alerts: terrarium/alerts          # Pi -> server    : harvest ready / stress warnings
@@ -25,6 +26,7 @@ capture:
   timeout_s: 10            # re-request a frame if nothing arrives in this time
   retries: 1
   flash: false             # GPIO4 flash LED; causes glare on wet leaves
+  disable_camera_auto_capture: true   # send "interval:0" when the camera comes online (Pi owns timing)
 
 paths:                     # relative to the raspi/ folder
   rois: config/rois.json
