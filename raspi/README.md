@@ -19,7 +19,7 @@ terrarium/      pipeline package
   events.py       emit() -> logs/*.jsonl + MQTT, alerts
   dataset.py      labels/sessions/split helpers
   main.py         main loop (live or --image offline)
-tools/          calibrate, tune_hsv, label, fit_thresholds, evaluate, bench_mqtt
+tools/          predict, calibrate, tune_hsv, label, fit_thresholds, evaluate, bench_mqtt
 config/         config.yaml (defaults), tuned.yaml (written by tools), rois.json (calibration)
 deploy/         mosquitto.conf, terrarium.service
 data/           raw/ annotated/ (git-ignored), labels.csv, sessions.csv, split.json
@@ -37,6 +37,16 @@ Broker: `sudo apt install mosquitto mosquitto-clients`, copy `deploy/mosquitto.c
 `/etc/mosquitto/conf.d/terrarium.conf`, then `sudo systemctl restart mosquitto`. It allows anonymous
 LAN clients to match the firmware default; the file explains how to turn on a login.
 Quick check: `mosquitto_sub -t "esp32cam/status" -v` and `mosquitto_pub -t esp32cam/cmd -m capture`.
+
+## Quick test (no hardware)
+```sh
+python -m tools.predict --demo                       # synthetic lid with 8 plants
+python -m tools.predict photo.jpg --grid 2x4         # any top-down photo: 2x4 grid of ROIs, no calibration
+python -m tools.predict photo.jpg --px-per-cm 12     # use config/rois.json, override the scale
+python -m tools.predict data/raw/ --json             # folder, JSON output
+```
+Prints stage / area / coverage per hole and saves `reports/predict/<name>_annotated.jpg`.
+Nothing is logged or published.
 
 ## Run
 ```sh
