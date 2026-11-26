@@ -18,9 +18,9 @@
 #include <PubSubClient.h>
 
 // ---------- Change these ----------
-const char* WIFI_SSID   = "YOUR_WIFI_NAME";
-const char* WIFI_PASS   = "YOUR_WIFI_PASSWORD";
-const char* MQTT_HOST   = "192.168.1.50";   // Raspberry Pi 5 IP address
+const char* WIFI_SSID   = "A";
+const char* WIFI_PASS   = "12345678";
+const char* MQTT_HOST   = "10.126.119.118";   // Raspberry Pi 5 IP address
 const uint16_t MQTT_PORT = 1883;
 const char* MQTT_USER   = "";               // leave "" if no login
 const char* MQTT_PASS   = "";
@@ -78,7 +78,7 @@ bool initCamera() {
   config.pin_sccb_scl = SIOC_GPIO_NUM;
   config.pin_pwdn     = PWDN_GPIO_NUM;
   config.pin_reset    = RESET_GPIO_NUM;
-  config.xclk_freq_hz = 20000000;
+  config.xclk_freq_hz = 10000000;
   config.pixel_format = PIXFORMAT_JPEG;
 
   if (psramFound()) {
