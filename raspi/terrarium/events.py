@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -18,6 +19,7 @@ class Emitter:
     """Writes every record to logs/<name>.jsonl and (optionally) publishes it to MQTT.
 
     `publish` is any callable(topic: str, payload: str) - e.g. CameraClient.publish.
+    Thread-safe: the camera loop and SensorClient's MQTT thread both emit.
     """
 
     def __init__(self, cfg: dict, log_dir: Path, publish=None):
@@ -25,12 +27,13 @@ class Emitter:
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.publish = publish if cfg["mqtt"].get("publish_results") else None
+        self._lock = threading.Lock()
 
     def emit(self, kind: str, payload: dict) -> None:
-        """kind is a key of cfg['topics'] (growth, ai, alerts) or 'events'."""
+        """kind is a key of cfg['topics'] (growth, ai, alerts) or a log-only name (events, tank)."""
         payload = {"ts": now_iso(), **payload}
         line = json.dumps(payload)
-        with open(self.log_dir / f"{kind}.jsonl", "a") as f:
+        with self._lock, open(self.log_dir / f"{kind}.jsonl", "a") as f:
             f.write(line + "\n")
         if self.publish and kind in self.topics:
             try:

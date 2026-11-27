@@ -19,7 +19,17 @@ topics:
   meta: null                        # optional JSON {frame_id, capture_ms, ...} before each image (firmware doesn't send it yet)
   growth: terrarium/camera/growth   # Pi -> server    : per-hole measurements every cycle
   ai: terrarium/camera/ai           # Pi -> server    : AI service results
-  alerts: terrarium/alerts          # Pi -> server    : harvest ready / stress warnings
+  alerts: terrarium/alerts          # Pi -> server    : harvest ready / stress / tank warnings
+  # Tank monitor topics must match ../esp32-controller/Sensor_Node/src/main.cpp
+  tank_data: tank/data              # ESP32-S3 -> Pi  : JSON readings (TDS/EC, 2 float switches) every 5 s + on float change
+  tank_status: tank/status          # ESP32-S3 -> Pi  : online/offline (retained, LWT)
+  tank_cmd: tank/cmd                # Pi -> ESP32-S3  : "cal <ppm>" | "temp <C>" | "reset"
+
+tank:
+  enabled: true            # start SensorClient alongside the camera in terrarium.main
+  # Alert when TDS leaves this band (lettuce ~560-840 ppm; adjust for your crop / nutrient mix)
+  tds_min_ppm: 400
+  tds_max_ppm: 1000
 
 capture:
   interval_s: 900          # 15 min in production; use 60 during data collection
@@ -34,6 +44,8 @@ paths:                     # relative to the raspi/ folder
   annotated: data/annotated
   labels: data/labels.csv
   sessions: data/sessions.csv
+  tank_csv: data/tank_log.csv       # every tank reading, flat CSV
+  tank_latest: data/tank_latest.json  # last tank reading (atomic write, for dashboards)
   split: data/split.json
   logs: logs
   reports: reports

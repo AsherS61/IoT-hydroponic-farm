@@ -5,6 +5,8 @@ JPEG over MQTT, measures the green area in each of the 8 planting holes (OpenCV 
 segmentation) and classifies each hole as `empty | seedling | vegetative | mature`.
 Results are logged to `logs/*.jsonl` and published back to MQTT.
 Camera topics and commands match the firmware in `../Esp32-CAM/src/main.cpp` (`esp32cam/*`).
+It also receives the tank monitor (`../esp32-controller/Sensor_Node`, `tank/*`): TDS/EC and two
+float switches, logged to CSV/JSONL with alerts on low water, TDS out of range and node offline.
 
 The "model" is a set of area thresholds (cm²) fitted on labelled images — see *Training* below.
 Design rationale: `../CONTEXT/camera-ai-plan.md`.
@@ -16,6 +18,7 @@ terrarium/      pipeline package
   vision.py       HSV green mask, per-hole area/coverage, annotated image
   stage.py        thresholds -> stage, K-reading smoothing
   mqtt_camera.py  capture cmd -> meta + JPEG pairing (paho-mqtt v2)
+  mqtt_sensors.py tank monitor: tank/data -> CSV + latest.json + logs, alerts on transitions
   events.py       emit() -> logs/*.jsonl + MQTT, alerts
   dataset.py      labels/sessions/split helpers
   main.py         main loop (live or --image offline)
@@ -36,7 +39,8 @@ export MQTT_PASSWORD=...             # only if you enable broker auth; never com
 Broker: `sudo apt install mosquitto mosquitto-clients`, copy `deploy/mosquitto.conf` to
 `/etc/mosquitto/conf.d/terrarium.conf`, then `sudo systemctl restart mosquitto`. It allows anonymous
 LAN clients to match the firmware default; the file explains how to turn on a login.
-Quick check: `mosquitto_sub -t "esp32cam/status" -v` and `mosquitto_pub -t esp32cam/cmd -m capture`.
+Quick check: `mosquitto_sub -t "esp32cam/status" -v` and `mosquitto_pub -t esp32cam/cmd -m capture`;
+tank node: `mosquitto_sub -t "tank/#" -v` and `mosquitto_pub -t tank/cmd -m "cal 707"`.
 
 ## Quick test (no hardware)
 ```sh
@@ -52,8 +56,10 @@ Nothing is logged or published.
 ```sh
 python -m terrarium.main --image data/raw/        # offline, no hardware
 python -m terrarium.main --once                   # one live capture
-python -m terrarium.main                          # loop (or install deploy/terrarium.service)
+python -m terrarium.main                          # loop (or install deploy/terrarium.service); also starts the tank receiver
+python -m terrarium.mqtt_sensors                  # tank receiver only (no camera / vision)
 ```
+`tank.enabled: false` in `config.yaml` turns the tank receiver off in `terrarium.main`; `--once` never starts it.
 
 ## Training workflow (all commands from `raspi/`)
 1. **Calibrate** (once per camera position): photo with a ruler on the lid →
@@ -76,5 +82,7 @@ python -m terrarium.main                          # loop (or install deploy/terr
 |---|---|
 | `logs/growth.jsonl`, `terrarium/camera/growth` | per hole, every cycle: area_cm2, coverage, yellow_ratio, stage |
 | `logs/events.jsonl` | stage changes and per-cycle timings |
-| `logs/alerts.jsonl`, `terrarium/alerts` | "Hole #N ready to harvest", camera offline |
+| `logs/alerts.jsonl`, `terrarium/alerts` | "Hole #N ready to harvest", camera offline, tank LOW, TDS out of range, tank node offline |
+| `logs/tank.jsonl`, `data/tank_log.csv` | every tank reading: tds_ppm, ec_us_cm, tank1/2 level, rssi, uptime |
+| `data/tank_latest.json` | last tank reading (atomic write, for dashboards) |
 | `data/annotated/<frame_id>.jpg` | ROIs, leaf contours and per-hole labels |

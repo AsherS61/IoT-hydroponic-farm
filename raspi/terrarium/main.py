@@ -1,6 +1,6 @@
 """Main loop on the Raspberry Pi.
 
-  python -m terrarium.main                     # live: capture every interval via MQTT
+  python -m terrarium.main                     # live: capture every interval via MQTT (+ tank sensors)
   python -m terrarium.main --once              # live: one capture, then exit
   python -m terrarium.main --image a.jpg dir/  # offline: run the pipeline on saved images (no hardware)
 """
@@ -82,6 +82,11 @@ def run_live(cfg: dict, once: bool) -> None:
     cam = CameraClient(cfg)
     cam.start()
     pipe = Pipeline(cfg, Emitter(cfg, C.path(cfg, "logs"), publish=cam.publish))
+    sensors = None
+    if cfg.get("tank", {}).get("enabled", False) and not once:
+        from .mqtt_sensors import SensorClient
+        sensors = SensorClient(cfg, pipe.emitter)
+        sensors.start()
     cap = cfg["capture"]
     try:
         while True:
@@ -106,6 +111,8 @@ def run_live(cfg: dict, once: bool) -> None:
                 break
             time.sleep(max(0.0, cap["interval_s"] - (time.monotonic() - t_start)))
     finally:
+        if sensors:
+            sensors.stop()
         cam.stop()
 
 
