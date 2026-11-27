@@ -66,7 +66,8 @@ python -m terrarium.receiver                      # receiver only: save images +
 ## Training workflow (all commands from `raspi/`)
 1. **Calibrate** (once per camera position): photo with a ruler on the lid →
    `python -m tools.calibrate data/raw/<ruler>.jpg --ref-cm 10` → writes `config/rois.json`.
-   (`config/rois.json` currently holds placeholder values from `rois.example.json`.)
+   (`config/rois.json` currently holds the 6 plant holes (1, 2, 4, 5, 6, 7) of the lid, laid out from a phone photo
+   assuming the 54 x 39 cm lid fills the frame width (768 px -> 14.22 px/cm); holes 3 and 8 are wiring/pump. Re-calibrate once the camera is mounted.)
 2. **Tune HSV**: `python -m tools.tune_hsv data/raw/` → `s` saves to `config/tuned.yaml`.
 3. **Collect**: set `capture.interval_s: 60`, run `python -m terrarium.main`. Give every plant an ID,
    move plants between holes between sessions, vary lighting. Record each session in

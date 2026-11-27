@@ -37,7 +37,8 @@ cloud:
   device: hydro-pi
   image_key: "vision/{frame_id}.jpg"   # S3 object key; also stored as image_key in the hydro/vision item
   image_max_kb: 2048       # frames bigger than this stay local only (S3 itself has no small limit)
-  image_interval_s: 60     # at most one image per minute to S3 (camera period is capture.interval_s)
+  image_interval_s: 30     # safety cap on S3 uploads; keep below capture.interval_s or frames that
+                           # arrive a little early get skipped
   water_interval_s: 60     # tank + weather reading to the cloud at most this often (+ every float change); local CSV keeps all
   topics:
     water: hydro/water     # node, tds_ppm, ec_us_cm, tank1_level, tank2_level, reason, rssi, uptime_s
@@ -54,8 +55,7 @@ tank:
   tds_max_ppm: 1000
 
 capture:
-  interval_s: 900          # camera auto-capture period, sent as "interval:<ms>" whenever it comes online
-                           # (15 min in production; use 60 during data collection)
+  interval_s: 60           # camera auto-capture period, sent as "interval:<ms>" whenever it comes online
   timeout_s: 10            # --once / bench: wait this long for a frame; live alert after 2*interval_s + timeout_s
   flash: false             # GPIO4 flash LED on/off (set when the camera comes online); glare on wet leaves
 
