@@ -8,7 +8,7 @@ mqtt:
   port: 1883
   username: null           # firmware connects without login by default; set both sides to enable auth
   password_env: MQTT_PASSWORD   # password is read from this env var, never committed
-  client_id: terrarium-pi
+  client_id: terrarium-pi  # terrarium/receiver.py: one connection for camera + tank (tools add -bench / -receiver)
   publish_results: true    # emit() also publishes results to MQTT (rubric 10)
 
 topics:
@@ -16,7 +16,6 @@ topics:
   cmd: esp32cam/cmd                 # Pi -> ESP32-CAM : "capture" | "flash_on" | "flash_off" | "interval:<ms>"
   image: esp32cam/image             # ESP32-CAM -> Pi : raw JPEG bytes
   status: esp32cam/status           # ESP32-CAM -> Pi : online/offline (retained, LWT)
-  meta: null                        # optional JSON {frame_id, capture_ms, ...} before each image (firmware doesn't send it yet)
   growth: terrarium/camera/growth   # Pi -> server    : per-hole measurements every cycle
   ai: terrarium/camera/ai           # Pi -> server    : AI service results
   alerts: terrarium/alerts          # Pi -> server    : harvest ready / stress / tank warnings
@@ -26,21 +25,21 @@ topics:
   tank_cmd: tank/cmd                # Pi -> ESP32-S3  : "cal <ppm>" | "temp <C>" | "reset"
 
 tank:
-  enabled: true            # start SensorClient alongside the camera in terrarium.main
+  enabled: true            # receiver also subscribes to tank/* in terrarium.main
   # Alert when TDS leaves this band (lettuce ~560-840 ppm; adjust for your crop / nutrient mix)
   tds_min_ppm: 400
   tds_max_ppm: 1000
 
 capture:
-  interval_s: 900          # 15 min in production; use 60 during data collection
-  timeout_s: 10            # re-request a frame if nothing arrives in this time
-  retries: 1
-  flash: false             # GPIO4 flash LED; causes glare on wet leaves
-  disable_camera_auto_capture: true   # send "interval:0" when the camera comes online (Pi owns timing)
+  interval_s: 900          # camera auto-capture period, sent as "interval:<ms>" whenever it comes online
+                           # (15 min in production; use 60 during data collection)
+  timeout_s: 10            # --once / bench: wait this long for a frame; live alert after 2*interval_s + timeout_s
+  flash: false             # GPIO4 flash LED on/off (set when the camera comes online); glare on wet leaves
 
 paths:                     # relative to the raspi/ folder
   rois: config/rois.json
-  raw: data/raw
+  raw: data/raw                     # receiver saves every image here (img_YYYYMMDD_HHMMSS_mmm.jpg)
+  latest_image: data/latest.jpg     # newest image (atomic write, for dashboards)
   annotated: data/annotated
   labels: data/labels.csv
   sessions: data/sessions.csv

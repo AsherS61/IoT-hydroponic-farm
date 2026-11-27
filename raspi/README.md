@@ -1,7 +1,8 @@
 # raspi — gateway, MQTT broker and vision model
 
-The Pi runs Mosquitto, asks the ESP32-CAM for a frame every `capture.interval_s`, receives the
-JPEG over MQTT, measures the green area in each of the 8 planting holes (OpenCV HSV
+The Pi runs Mosquitto and one MQTT receiver (`terrarium/receiver.py`) for both boards. The
+ESP32-CAM auto-captures every `capture.interval_s` (the receiver sets this when the camera comes
+online); for every JPEG the Pi measures the green area in each of the 8 planting holes (OpenCV HSV
 segmentation) and classifies each hole as `empty | seedling | vegetative | mature`.
 Results are logged to `logs/*.jsonl` and published back to MQTT.
 Camera topics and commands match the firmware in `../Esp32-CAM/src/main.cpp` (`esp32cam/*`).
@@ -17,8 +18,9 @@ terrarium/      pipeline package
   config.py       config.yaml + tuned.yaml loader
   vision.py       HSV green mask, per-hole area/coverage, annotated image
   stage.py        thresholds -> stage, K-reading smoothing
-  mqtt_camera.py  capture cmd -> meta + JPEG pairing (paho-mqtt v2)
-  mqtt_sensors.py tank monitor: tank/data -> CSV + latest.json + logs, alerts on transitions
+  receiver.py     the one MQTT receiver for both boards (paho-mqtt 1.x/2.x):
+                    esp32cam/image -> data/raw/ + data/latest.jpg + queue for the pipeline
+                    tank/data      -> data/tank_log.csv + tank_latest.json + logs, alerts on transitions
   events.py       emit() -> logs/*.jsonl + MQTT, alerts
   dataset.py      labels/sessions/split helpers
   main.py         main loop (live or --image offline)
@@ -57,7 +59,7 @@ Nothing is logged or published.
 python -m terrarium.main --image data/raw/        # offline, no hardware
 python -m terrarium.main --once                   # one live capture
 python -m terrarium.main                          # loop (or install deploy/terrarium.service); also starts the tank receiver
-python -m terrarium.mqtt_sensors                  # tank receiver only (no camera / vision)
+python -m terrarium.receiver                      # receiver only: save images + tank data, no vision (don't run next to main)
 ```
 `tank.enabled: false` in `config.yaml` turns the tank receiver off in `terrarium.main`; `--once` never starts it.
 
@@ -85,4 +87,5 @@ python -m terrarium.mqtt_sensors                  # tank receiver only (no camer
 | `logs/alerts.jsonl`, `terrarium/alerts` | "Hole #N ready to harvest", camera offline, tank LOW, TDS out of range, tank node offline |
 | `logs/tank.jsonl`, `data/tank_log.csv` | every tank reading: tds_ppm, ec_us_cm, tank1/2 level, rssi, uptime |
 | `data/tank_latest.json` | last tank reading (atomic write, for dashboards) |
+| `data/raw/img_*.jpg`, `data/latest.jpg` | every camera image as received (latest = newest, atomic write) |
 | `data/annotated/<frame_id>.jpg` | ROIs, leaf contours and per-hole labels |

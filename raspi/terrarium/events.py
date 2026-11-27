@@ -18,8 +18,8 @@ def now_iso() -> str:
 class Emitter:
     """Writes every record to logs/<name>.jsonl and (optionally) publishes it to MQTT.
 
-    `publish` is any callable(topic: str, payload: str) - e.g. CameraClient.publish.
-    Thread-safe: the camera loop and SensorClient's MQTT thread both emit.
+    `publish` is any callable(topic: str, payload: str) - e.g. Receiver.publish.
+    Thread-safe: the vision loop (main thread) and the Receiver (MQTT thread) both emit.
     """
 
     def __init__(self, cfg: dict, log_dir: Path, publish=None):

@@ -1,6 +1,6 @@
 """Main loop on the Raspberry Pi.
 
-  python -m terrarium.main                     # live: capture every interval via MQTT (+ tank sensors)
+  python -m terrarium.main                     # live: process every camera image via MQTT (+ tank sensors)
   python -m terrarium.main --once              # live: one capture, then exit
   python -m terrarium.main --image a.jpg dir/  # offline: run the pipeline on saved images (no hardware)
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import queue
 import time
 from pathlib import Path
 
@@ -77,43 +78,40 @@ def run_offline(cfg: dict, inputs: list[str]) -> None:
 
 
 def run_live(cfg: dict, once: bool) -> None:
-    from .mqtt_camera import CameraClient
+    """The camera auto-captures every capture.interval_s (the receiver sets this when it comes
+    online); every image the receiver gets goes through the pipeline. --once requests one frame."""
+    from .receiver import Receiver
 
-    cam = CameraClient(cfg)
-    cam.start()
-    pipe = Pipeline(cfg, Emitter(cfg, C.path(cfg, "logs"), publish=cam.publish))
-    sensors = None
-    if cfg.get("tank", {}).get("enabled", False) and not once:
-        from .mqtt_sensors import SensorClient
-        sensors = SensorClient(cfg, pipe.emitter)
-        sensors.start()
+    tank = cfg.get("tank", {}).get("enabled", False) and not once
+    rx = Receiver(cfg, set_camera_interval=not once, tank=tank)
+    pipe = Pipeline(cfg, Emitter(cfg, C.path(cfg, "logs"), publish=rx.publish))
+    rx.emitter = pipe.emitter
+    rx.start()                                   # one connection: camera + tank
     cap = cfg["capture"]
+    # Alert if no image arrives for this long (camera online but silent, or offline)
+    watchdog_s = (cap["timeout_s"] if once else 2 * cap["interval_s"] + cap["timeout_s"])
     try:
+        if once:
+            time.sleep(1)                        # let the subscription settle
+            rx.send_cam("capture")
         while True:
-            t_start = time.monotonic()
-            fr = cam.capture(cap.get("flash", False), cap["timeout_s"], cap.get("retries", 1))
-            if fr is None:
-                pipe.emitter.alert("warning", None, "Camera did not respond to capture command")
+            try:
+                frame_id, jpeg, _ = rx.images.get(timeout=watchdog_s)
+            except queue.Empty:
+                pipe.emitter.alert("warning", None, f"No camera image for {watchdog_s:.0f} s")
+                if once:
+                    break
+                continue
+            img = decode_jpeg(jpeg)
+            if img is None:
+                log.warning("could not decode frame %s (%d bytes)", frame_id, len(jpeg))
             else:
-                img = decode_jpeg(fr.jpeg)
-                if img is None:
-                    log.warning("could not decode frame %s (%d bytes)", fr.frame_id, len(fr.jpeg))
-                else:
-                    cap_ms = fr.meta.get("capture_ms")
-                    rtt_ms = (fr.t_recv - fr.t_cmd) * 1000 if fr.t_cmd else None
-                    timings = {"capture_ms": cap_ms,
-                               "cmd_to_image_ms": round(rtt_ms, 1) if rtt_ms else None,
-                               "transfer_ms": round(rtt_ms - cap_ms, 1) if rtt_ms and cap_ms else None,
-                               "jpeg_bytes": len(fr.jpeg)}
-                    timings = {k: v for k, v in timings.items() if v is not None}
-                    pipe.process(img, fr.frame_id, save_raw_jpeg=fr.jpeg, timings=timings)
+                # Receiver already saved the raw JPEG to data/raw/
+                pipe.process(img, frame_id, timings={"jpeg_bytes": len(jpeg)})
             if once:
                 break
-            time.sleep(max(0.0, cap["interval_s"] - (time.monotonic() - t_start)))
     finally:
-        if sensors:
-            sensors.stop()
-        cam.stop()
+        rx.stop()
 
 
 def main() -> None:

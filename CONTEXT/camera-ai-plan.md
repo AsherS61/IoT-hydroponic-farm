@@ -206,7 +206,7 @@ Implemented now, without MQTT:
 terrarium-vision/
 ├─ firmware/esp32cam/           # Arduino sketch (MQTT capture + streaming publish)
 ├─ terrarium/
-│  ├─ mqtt_camera.py           # send capture cmd, receive/pair image+meta, timing, queue
+│  ├─ receiver.py              # one MQTT receiver for both boards: camera images + tank sensors
 │  ├─ vision.py                # ROI masks, HSV segmentation, measurements
 │  ├─ stage.py                 # thresholds + smoothing
 │  ├─ ai_service.py            # provider-agnostic vision AI call
@@ -225,7 +225,7 @@ terrarium-vision/
 
 1. `vision.py` + `stage.py` working on **saved/sample images** first, with no hardware needed. Use any top-down lettuce photos as stand-ins.
 2. `tune_hsv.py`, `calibrate.py`.
-3. Install Mosquitto on the Pi. ESP32-CAM firmware + `mqtt_camera.py`; confirm a `capture` cmd results in a decoded image on the Pi. Test with `mosquitto_sub -t 'terrarium/camera/#' -v` first.
+3. Install Mosquitto on the Pi. ESP32-CAM firmware + `receiver.py`; confirm a `capture` cmd results in a decoded image on the Pi. Test with `mosquitto_sub -t 'terrarium/camera/#' -v` first.
 4. `main.py` loop with logging, annotated output and `emit()`.
 5. `label.py` → collect data → `fit_thresholds.py`.
 6. `ai_service.py` + alerts.

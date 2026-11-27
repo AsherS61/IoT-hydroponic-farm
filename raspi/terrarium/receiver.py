@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""
+Raspberry Pi 5: one MQTT receiver for both boards.
+
+  ESP32-CAM (AI Thinker)  -> esp32cam/image (JPEG), esp32cam/status
+  ESP32-S3 tank monitor   -> tank/data (JSON),       tank/status
+
+What it does:
+  - Saves every camera image as data/raw/img_YYYYMMDD_HHMMSS_mmm.jpg + keeps data/latest.jpg
+  - Queues every image on Receiver.images for the vision pipeline (terrarium.main)
+  - When the camera comes online, sets its auto-capture period to capture.interval_s
+  - Prints every tank reading, appends it to data/tank_log.csv, keeps data/tank_latest.json
+    and logs it to logs/tank.jsonl; alerts on water LOW, TDS out of range, node offline
+  - Prints status changes (online/offline) from both boards
+
+Topics, broker and paths come from config/config.yaml (--host/--port override the broker).
+
+Usage (from raspi/):
+    python -m terrarium.main                     # receiver + vision pipeline (the service)
+    python -m terrarium.receiver                 # receiver only: save images + tank data, no vision
+    python -m terrarium.receiver --host 127.0.0.1 --port 1883
+
+Send commands from another terminal:
+    Camera:  mosquitto_pub -t esp32cam/cmd -m capture
+             mosquitto_pub -t esp32cam/cmd -m flash_on
+             mosquitto_pub -t esp32cam/cmd -m interval:10000
+    Tank:    mosquitto_pub -t tank/cmd -m "cal 707"
+             mosquitto_pub -t tank/cmd -m "temp 28"
+             mosquitto_pub -t tank/cmd -m reset
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import queue
+import time
+from datetime import datetime
+
+import paho.mqtt.client as mqtt
+
+from . import config as C
+from .events import Emitter
+
+CSV_FIELDS = [
+    "time", "tds_ppm", "ec_us_cm", "tds_v", "k_value",
+    "tank1_level", "tank1_switch", "tank2_level", "tank2_switch",
+    "reason", "rssi", "uptime_s",
+]
+
+
+def now_str():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def write_atomic(path, data, mode="wb"):
+    """Write to a temp file and rename, so readers never see a half-written file."""
+    tmp = str(path) + ".tmp"
+    with open(tmp, mode) as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+class Receiver:
+    """emitter: optional events.Emitter (tank log + alerts); set it after construction if it
+    needs Receiver.publish. save_images=False / set_camera_interval=False are for tools."""
+
+    def __init__(self, cfg, emitter: Emitter | None = None, save_images=True,
+                 set_camera_interval=True, tank=True, host=None, port=None, id_suffix=""):
+        self.cfg = cfg
+        t = cfg["topics"]
+        self.TOPIC_CAM_IMAGE = t["image"]
+        self.TOPIC_CAM_STATUS = t["status"]
+        self.TOPIC_CAM_CMD = t["cmd"]
+        self.TOPIC_TANK_DATA = t["tank_data"]
+        self.TOPIC_TANK_STATUS = t["tank_status"]
+        self.TOPIC_TANK_CMD = t["tank_cmd"]
+        self.tank = tank
+        self.emitter = emitter
+        self.save_images = save_images
+        self.set_camera_interval = set_camera_interval
+        self.host = host or cfg["mqtt"]["host"]
+        self.port = port or cfg["mqtt"]["port"]
+
+        self.img_dir = C.path(cfg, "raw")
+        self.latest_img = C.path(cfg, "latest_image")
+        self.tank_csv = C.path(cfg, "tank_csv")
+        self.tank_latest = C.path(cfg, "tank_latest")
+        for d in (self.img_dir, self.latest_img.parent, self.tank_csv.parent, self.tank_latest.parent):
+            os.makedirs(d, exist_ok=True)
+
+        # Create CSV with header if it doesn't exist yet
+        if not os.path.exists(self.tank_csv):
+            with open(self.tank_csv, "w", newline="") as f:
+                csv.writer(f).writerow(CSV_FIELDS)
+
+        # (frame_id, jpeg bytes, time.monotonic() at arrival) for the vision pipeline
+        self.images: queue.Queue = queue.Queue(maxsize=10)
+        self.camera_online = None
+        self.tank_online = None
+        self._level = {"tank1": None, "tank2": None}
+        self._tds_state = None
+
+        # Works with paho-mqtt 1.x (Raspberry Pi OS apt package) and 2.x (pip)
+        client_id = cfg["mqtt"]["client_id"] + id_suffix
+        try:
+            self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+        except AttributeError:
+            self.client = mqtt.Client(client_id=client_id)
+
+        m = cfg["mqtt"]
+        if m.get("username"):
+            self.client.username_pw_set(m["username"], os.environ.get(m.get("password_env") or "", None))
+        self.client.on_connect = self.on_connect
+        self.client.on_disconnect = self.on_disconnect
+        self.client.on_message = self.on_message
+        self.client.reconnect_delay_set(min_delay=1, max_delay=30)
+
+    # ---------------- connection ----------------
+    def start(self):
+        """Connect and run the network loop in a background thread (for terrarium.main / tools)."""
+        self.client.connect(self.host, self.port, keepalive=60)
+        self.client.loop_start()
+
+    def stop(self):
+        self.client.loop_stop()
+        self.client.disconnect()
+
+    def run_forever(self):
+        self.client.connect(self.host, self.port, keepalive=60)
+        print(f"Images    -> {self.img_dir}")
+        print(f"Tank data -> {self.tank_csv}")
+        print("Waiting for data... (Ctrl+C to stop)")
+        try:
+            self.client.loop_forever()
+        except KeyboardInterrupt:
+            print("\nStopped")
+
+    def publish(self, topic, payload, retain=False):
+        self.client.publish(topic, payload, qos=0, retain=retain)
+
+    def send_cam(self, cmd):
+        """"capture" | "flash_on" | "flash_off" | "interval:<ms>" """
+        self.publish(self.TOPIC_CAM_CMD, cmd)
+
+    def send_tank(self, cmd):
+        """"cal <ppm>" | "temp <C>" | "reset" """
+        self.publish(self.TOPIC_TANK_CMD, cmd)
+
+    # ---------------- handlers ----------------
+    def handle_image(self, data):
+        # Quick check that this is a JPEG (starts with FF D8)
+        if len(data) < 4 or data[:2] != b"\xff\xd8":
+            print(f"[{now_str()}] [CAM] Ignored non-JPEG payload ({len(data)} bytes)")
+            return
+        t_recv = time.monotonic()
+        name = datetime.now().strftime("img_%Y%m%d_%H%M%S_%f")[:-3] + ".jpg"
+        if self.save_images:
+            with open(os.path.join(self.img_dir, name), "wb") as f:
+                f.write(data)
+            write_atomic(self.latest_img, data)
+        print(f"[{now_str()}] [CAM] {'Saved' if self.save_images else 'Got'} {name} ({len(data)} bytes)")
+        try:
+            self.images.put_nowait((name[:-4], bytes(data), t_recv))
+        except queue.Full:  # pipeline is behind: drop the oldest frame, keep the newest
+            self.images.get_nowait()
+            self.images.put_nowait((name[:-4], bytes(data), t_recv))
+
+    def handle_cam_status(self, status):
+        print(f"[{now_str()}] [CAM] Status: {status}")
+        online = status == "online"
+        if online == self.camera_online:
+            return
+        was_known, self.camera_online = self.camera_online is not None, online
+        cap = self.cfg["capture"]
+        if online and self.set_camera_interval:
+            # Camera (re)booted with its 5 s default: use the Pi's period instead
+            self.send_cam(f"interval:{int(cap['interval_s'] * 1000)}")
+            self.send_cam("flash_on" if cap.get("flash") else "flash_off")
+        if self.emitter and not online:
+            self.emitter.alert("warning", None, "Camera offline")
+        elif self.emitter and was_known:
+            self.emitter.alert("info", None, "Camera back online")
+
+    def handle_tank(self, data):
+        try:
+            d = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            print(f"[{now_str()}] [TANK] Bad JSON ({e}): {data[:100]!r}")
+            return
+        if not isinstance(d, dict):
+            print(f"[{now_str()}] [TANK] Ignored non-object JSON: {data[:100]!r}")
+            return
+
+        t1 = d.get("tank1", {}) or {}
+        t2 = d.get("tank2", {}) or {}
+        row = {
+            "time": now_str(),
+            "tds_ppm": d.get("tds_ppm"),
+            "ec_us_cm": d.get("ec_us_cm"),
+            "tds_v": d.get("tds_v"),
+            "k_value": d.get("k_value"),
+            "tank1_level": t1.get("level"),
+            "tank1_switch": t1.get("switch"),
+            "tank2_level": t2.get("level"),
+            "tank2_switch": t2.get("switch"),
+            "reason": d.get("reason"),
+            "rssi": d.get("rssi"),
+            "uptime_s": d.get("uptime_s"),
+        }
+
+        with open(self.tank_csv, "a", newline="") as f:
+            csv.DictWriter(f, fieldnames=CSV_FIELDS).writerow(row)
+        write_atomic(self.tank_latest, json.dumps(row, indent=2), mode="w")
+
+        flag = "  <-- FLOAT CHANGED" if str(row["reason"]).endswith("_change") else ""
+        print(f"[{row['time']}] [TANK] TDS {row['tds_ppm']} ppm | EC {row['ec_us_cm']} uS/cm | "
+              f"Tank1 {row['tank1_level']} | Tank2 {row['tank2_level']} | "
+              f"RSSI {row['rssi']}{flag}")
+
+        if self.emitter:
+            self.emitter.emit("tank", {k: v for k, v in row.items() if k != "time"})
+            self.check_tank_alerts(row)
+
+    def handle_tank_status(self, status):
+        print(f"[{now_str()}] [TANK] Status: {status}")
+        online = status == "online"
+        if online == self.tank_online:
+            return
+        was_known, self.tank_online = self.tank_online is not None, online
+        if self.emitter and not online:
+            self.emitter.alert("warning", None, "Tank sensor node offline")
+        elif self.emitter and was_known:
+            self.emitter.alert("info", None, "Tank sensor node back online")
+
+    def check_tank_alerts(self, row):
+        """Alerts fire on transitions only, never on every 5 s reading."""
+        for tank in ("tank1", "tank2"):
+            level, prev = row[f"{tank}_level"], self._level[tank]
+            self._level[tank] = level
+            name = tank.replace("tank", "Tank ")
+            if level == "LOW" and prev != "LOW":
+                self.emitter.alert("warning", None, f"{name} water LOW - refill needed", tank=tank)
+            elif level == "HIGH" and prev == "LOW":
+                self.emitter.alert("info", None, f"{name} water back to HIGH", tank=tank)
+
+        tds = row["tds_ppm"]
+        lo, hi = self.cfg.get("tank", {}).get("tds_min_ppm"), self.cfg.get("tank", {}).get("tds_max_ppm")
+        if not isinstance(tds, (int, float)) or lo is None or hi is None:
+            return
+        state = "low" if tds < lo else "high" if tds > hi else "ok"
+        prev, self._tds_state = self._tds_state, state
+        if state == prev:
+            return
+        if state == "low":
+            self.emitter.alert("warning", None, f"Nutrient TDS low: {tds:.0f} ppm (< {lo})", tds_ppm=tds)
+        elif state == "high":
+            self.emitter.alert("warning", None, f"Nutrient TDS high: {tds:.0f} ppm (> {hi})", tds_ppm=tds)
+        elif prev is not None:
+            self.emitter.alert("info", None, f"Nutrient TDS back in range: {tds:.0f} ppm", tds_ppm=tds)
+
+    # ---------------- MQTT callbacks ----------------
+    def on_connect(self, client, userdata, flags, rc, properties=None):
+        print(f"[{now_str()}] Connected to broker (rc={rc})")
+        topics = [(self.TOPIC_CAM_IMAGE, 0), (self.TOPIC_CAM_STATUS, 1)]
+        if self.tank:
+            topics += [(self.TOPIC_TANK_DATA, 0), (self.TOPIC_TANK_STATUS, 1)]
+        client.subscribe(topics)
+
+    def on_disconnect(self, client, userdata, *args):
+        print(f"[{now_str()}] Disconnected from broker, reconnecting...")
+
+    def on_message(self, client, userdata, msg):
+        try:
+            if msg.topic == self.TOPIC_CAM_IMAGE:
+                self.handle_image(msg.payload)
+            elif msg.topic == self.TOPIC_TANK_DATA:
+                self.handle_tank(msg.payload)
+            elif msg.topic == self.TOPIC_CAM_STATUS:
+                self.handle_cam_status(msg.payload.decode(errors="ignore").strip())
+            elif msg.topic == self.TOPIC_TANK_STATUS:
+                self.handle_tank_status(msg.payload.decode(errors="ignore").strip())
+        except Exception as e:  # keep running even if one message fails
+            print(f"[{now_str()}] Error handling {msg.topic}: {e}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", help="path to config.yaml")
+    ap.add_argument("--host", default=None, help="broker host (default: mqtt.host in config)")
+    ap.add_argument("--port", type=int, default=None, help="broker port (default: mqtt.port in config)")
+    args = ap.parse_args()
+
+    cfg = C.load(args.config)
+    # Own client id so it can run next to terrarium.main without kicking it off the broker
+    rx = Receiver(cfg, host=args.host, port=args.port, id_suffix="-receiver")
+    rx.emitter = Emitter(cfg, C.path(cfg, "logs"), publish=rx.publish)
+    rx.run_forever()
+
+
+if __name__ == "__main__":
+    main()
