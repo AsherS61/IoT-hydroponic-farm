@@ -20,8 +20,10 @@ What it does:
       hydro/water   tank reading every cloud.water_interval_s and on every float change
       hydro/env     weather reading, same timing (only when at least one weather value is present)
       hydro/status  each board going online/offline
-      hydro/image/<frame_id>  raw JPEG (<= cloud.image_max_kb, at most every cloud.image_interval_s);
-                    an IoT Rule writes it to S3 as cloud.image_key, which the hydro/vision item references
+  - Images go straight to S3 with boto3 (not over MQTT): at most every cloud.image_interval_s,
+    to s3://cloud.s3_bucket/cloud.image_key, uploaded in a background thread so MQTT never
+    blocks. The hydro/vision item references that key (Receiver.image_key). Credentials come
+    from `aws configure` on the Pi (IAM user with s3:PutObject on <bucket>/vision/*).
 
 Topics, broker and paths come from config/config.yaml (--host/--port override the broker).
 
@@ -45,6 +47,7 @@ import csv
 import json
 import os
 import queue
+import threading
 import time
 from datetime import datetime
 
@@ -144,7 +147,10 @@ class Receiver:
         self._tds_state = None
         self._last_water_cloud = None   # time.monotonic() of the last hydro/water item
         self._last_image_cloud = None   # time.monotonic() of the last hydro/image upload
-        self._cloud_images = {}         # frame_id -> S3 key, for frames published to the cloud
+        self._cloud_images = {}         # frame_id -> S3 key, for frames sent to the cloud
+        self._uploads: queue.Queue = queue.Queue(maxsize=5)   # (key, jpeg bytes) for S3
+        self._s3 = None
+        self._uploader = None
 
         # Works with paho-mqtt 1.x (Raspberry Pi OS apt package) and 2.x (pip)
         client_id = cfg["mqtt"]["client_id"] + id_suffix
@@ -213,25 +219,55 @@ class Receiver:
         self.send_image_cloud(name[:-4], data)
 
     def send_image_cloud(self, frame_id, data):
-        """Raw JPEG -> hydro/image/<frame_id>. The bridge forwards it to AWS IoT; an IoT Rule
-        (SELECT * FROM 'hydro/image/+', S3 action, key images/${topic(3)}.jpg) stores it in S3."""
+        """Queue the JPEG for upload to s3://cloud.s3_bucket/cloud.image_key (boto3, background
+        thread). No MQTT and no IoT Rule involved, so there is no 128 KB limit."""
         c = self.cfg.get("cloud", {})
-        topic = (c.get("topics") or {}).get("image") if c.get("enabled") else None
-        if not topic or not self.emitter:          # tools (bench) never upload
+        bucket = c.get("s3_bucket") if c.get("enabled") else None
+        if not bucket or not self.emitter:         # tools (bench) never upload
             return
-        if len(data) > c.get("image_max_kb", 120) * 1024:
+        if len(data) > c.get("image_max_kb", 2048) * 1024:
             print(f"[{now_str()}] [CAM] {frame_id} is {len(data) // 1024} KB > image_max_kb: kept local only")
             return
         now = time.monotonic()
         every = c.get("image_interval_s", 60)
         if self._last_image_cloud is not None and now - self._last_image_cloud < every:
             return
-        self.publish(f"{topic}/{frame_id}", bytes(data))
+        if not self._start_uploader(c):
+            return
+        key = c.get("image_key", "vision/{frame_id}.jpg").format(frame_id=frame_id)
+        try:
+            self._uploads.put_nowait((bucket, key, bytes(data)))
+        except queue.Full:                         # S3 slow/offline: skip this frame
+            print(f"[{now_str()}] [CAM] upload queue full, {frame_id} kept local only")
+            return
         self._last_image_cloud = now
-        self._cloud_images[frame_id] = c.get("image_key", "images/{frame_id}.jpg").format(frame_id=frame_id)
+        self._cloud_images[frame_id] = key
         while len(self._cloud_images) > 50:        # forget keys the pipeline never asked for
             self._cloud_images.pop(next(iter(self._cloud_images)))
-        print(f"[{now_str()}] [CAM] -> cloud {topic}/{frame_id}")
+
+    def _start_uploader(self, c):
+        """Create the S3 client and upload thread once. False if boto3/credentials are missing."""
+        if self._uploader is not None:
+            return bool(self._uploader)            # False = already failed once, stay local
+        try:
+            import boto3
+            self._s3 = boto3.client("s3", region_name=c.get("s3_region", "ap-southeast-1"))
+        except Exception as e:
+            print(f"[{now_str()}] [CAM] S3 disabled ({e}); install python3-boto3 and run aws configure")
+            self._uploader = False
+            return False
+        self._uploader = threading.Thread(target=self._upload_loop, name="s3-upload", daemon=True)
+        self._uploader.start()
+        return True
+
+    def _upload_loop(self):
+        while True:
+            bucket, key, data = self._uploads.get()
+            try:
+                self._s3.put_object(Bucket=bucket, Key=key, Body=data, ContentType="image/jpeg")
+                print(f"[{now_str()}] [CAM] -> s3://{bucket}/{key} ({len(data) // 1024} KB)")
+            except Exception as e:                 # keep running; the local copy is still saved
+                print(f"[{now_str()}] [CAM] S3 upload failed for {key}: {e}")
 
     def image_key(self, frame_id):
         """S3 key of this frame if it was uploaded, else None (for the hydro/vision item)."""
