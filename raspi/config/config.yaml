@@ -37,7 +37,7 @@ cloud:
     water: hydro/water     # node, tds_ppm, ec_us_cm, tank1_level, tank2_level, reason, rssi, uptime_s
     vision: hydro/vision   # one item per frame: frame_id, hole<N>_stage, hole<N>_area_cm2, hole<N>_coverage
     status: hydro/status   # node (camera|tank), status (online|offline)
-    env: hydro/env         # node, air_temp_c, humidity, light_lux, rain (0 dry..3 heavy), rain_level, rain_pct, pressure_hpa
+    env: hydro/env         # node, air_temp_c, humidity, light_lux, rain (0 DRY, 1 LIGHT, 2 RAIN, 3 HEAVY), rain_level, rain_pct, pressure_hpa
 
 tank:
   enabled: true            # receiver also subscribes to tank/* in terrarium.main

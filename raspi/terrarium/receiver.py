@@ -60,7 +60,8 @@ CSV_FIELDS = [
 ]
 WEATHER_FIELDS = ["light_lux", "air_temp_c", "humidity_pct", "pressure_hpa",
                   "rain", "rain_pct", "rain_mv", "rain_do"]
-RAIN_LEVELS = {"DRY": 0, "LIGHT RAIN": 1, "RAIN": 2, "HEAVY RAIN": 3}
+# Sensor_Node firmware sends DRY|LIGHT|RAIN|HEAVY (the test sketch printed "LIGHT RAIN"/"HEAVY RAIN")
+RAIN_LEVELS = {"DRY": 0, "LIGHT": 1, "LIGHT RAIN": 1, "RAIN": 2, "HEAVY": 3, "HEAVY RAIN": 3}
 
 
 def fmt(v, unit=""):
