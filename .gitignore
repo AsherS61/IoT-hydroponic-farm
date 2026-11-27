@@ -14,7 +14,7 @@ raspi/data/raw/*
 !raspi/data/raw/.gitkeep
 raspi/data/annotated/
 raspi/logs/*
-raspi/data/tank_log.csv
+raspi/data/tank_log*.csv
 raspi/data/tank_latest.json*
 raspi/data/latest.jpg*
 !raspi/logs/.gitkeep

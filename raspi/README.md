@@ -20,7 +20,7 @@ terrarium/      pipeline package
   stage.py        thresholds -> stage, K-reading smoothing
   receiver.py     the one MQTT receiver for both boards (paho-mqtt 1.x/2.x):
                     esp32cam/image -> data/raw/ + data/latest.jpg + queue for the pipeline
-                    tank/data      -> data/tank_log.csv + tank_latest.json + logs, alerts on transitions
+                    tank/data      -> tank + weather: data/tank_log.csv + tank_latest.json + logs, alerts on transitions
   events.py       emit() -> logs/*.jsonl + MQTT, alerts
   dataset.py      labels/sessions/split helpers
   main.py         main loop (live or --image offline)
@@ -85,7 +85,8 @@ python -m terrarium.receiver                      # receiver only: save images +
 | `logs/growth.jsonl`, `terrarium/camera/growth` | per hole, every cycle: area_cm2, coverage, yellow_ratio, stage |
 | `logs/events.jsonl` | stage changes and per-cycle timings |
 | `logs/alerts.jsonl`, `terrarium/alerts` | "Hole #N ready to harvest", camera offline, tank LOW, TDS out of range, tank node offline |
-| `logs/tank.jsonl`, `data/tank_log.csv` | every tank reading: tds_ppm, ec_us_cm, tank1/2 level, rssi, uptime |
+| `logs/tank.jsonl`, `data/tank_log.csv` | every tank + weather reading: tds_ppm, ec_us_cm, tank1/2 level, light_lux, air_temp_c, humidity_pct, pressure_hpa, rain*, rssi, uptime (older CSV with other columns → `tank_log_old_<time>.csv`) |
+| `logs/cloud.jsonl`, `hydro/water`, `hydro/env`, `hydro/vision`, `hydro/status` | DynamoDB items sent via the Mosquitto → AWS IoT bridge (see `cloud:` in config.yaml) |
 | `data/tank_latest.json` | last tank reading (atomic write, for dashboards) |
 | `data/raw/img_*.jpg`, `data/latest.jpg` | every camera image as received (latest = newest, atomic write) |
 | `data/annotated/<frame_id>.jpg` | ROIs, leaf contours and per-hole labels |

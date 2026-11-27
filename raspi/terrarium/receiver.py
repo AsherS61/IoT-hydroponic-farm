@@ -3,17 +3,22 @@
 Raspberry Pi 5: one MQTT receiver for both boards.
 
   ESP32-CAM (AI Thinker)  -> esp32cam/image (JPEG), esp32cam/status
-  ESP32-S3 tank monitor   -> tank/data (JSON),       tank/status
+  ESP32-S3 tank+weather   -> tank/data (JSON),       tank/status
+     tank:    tds_ppm, ec_us_cm, tds_v, k_value, tank1/tank2 {level, switch}
+     weather: light_lux (BH1750), air_temp_c + humidity_pct (AHT20), pressure_hpa (BMP280),
+              rain, rain_pct, rain_mv, rain_do (rain plate)   - any can be null (sensor missing)
 
 What it does:
   - Saves every camera image as data/raw/img_YYYYMMDD_HHMMSS_mmm.jpg + keeps data/latest.jpg
   - Queues every image on Receiver.images for the vision pipeline (terrarium.main)
   - When the camera comes online, sets its auto-capture period to capture.interval_s
-  - Prints every tank reading, appends it to data/tank_log.csv, keeps data/tank_latest.json
+  - Prints every tank + weather reading, appends it to data/tank_log.csv (an older CSV with
+    different columns is kept as tank_log_old_<time>.csv), keeps data/tank_latest.json
     and logs it to logs/tank.jsonl; alerts on water LOW, TDS out of range, node offline
   - Prints status changes (online/offline) from both boards
   - Cloud (DynamoDB via the Mosquitto -> AWS IoT bridge, see cloud: in config.yaml):
       hydro/water   tank reading every cloud.water_interval_s and on every float change
+      hydro/env     weather reading, same timing (only when at least one weather value is present)
       hydro/status  each board going online/offline
 
 Topics, broker and paths come from config/config.yaml (--host/--port override the broker).
@@ -49,8 +54,29 @@ from .events import Emitter
 CSV_FIELDS = [
     "time", "tds_ppm", "ec_us_cm", "tds_v", "k_value",
     "tank1_level", "tank1_switch", "tank2_level", "tank2_switch",
+    "light_lux", "air_temp_c", "humidity_pct", "pressure_hpa",
+    "rain", "rain_pct", "rain_mv", "rain_do",
     "reason", "rssi", "uptime_s",
 ]
+WEATHER_FIELDS = ["light_lux", "air_temp_c", "humidity_pct", "pressure_hpa",
+                  "rain", "rain_pct", "rain_mv", "rain_do"]
+RAIN_LEVELS = {"DRY": 0, "LIGHT RAIN": 1, "RAIN": 2, "HEAVY RAIN": 3}
+
+
+def fmt(v, unit=""):
+    """Show '-' for missing (null) sensor values."""
+    return "-" if v is None else f"{v}{unit}"
+
+
+def rain_number(v):
+    """DynamoDB `rain` is a Number: keep numbers, bool -> 0/1, level text -> 0..3 (DRY..HEAVY RAIN)."""
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, (int, float)):
+        return v
+    if isinstance(v, str):
+        return RAIN_LEVELS.get(v.strip().upper())
+    return None
 
 
 def now_str():
@@ -92,6 +118,15 @@ class Receiver:
         self.tank_latest = C.path(cfg, "tank_latest")
         for d in (self.img_dir, self.latest_img.parent, self.tank_csv.parent, self.tank_latest.parent):
             os.makedirs(d, exist_ok=True)
+
+        # If an older CSV has different columns, keep it under a new name and start fresh
+        if os.path.exists(self.tank_csv):
+            with open(self.tank_csv, newline="") as f:
+                header = next(csv.reader(f), [])
+            if header != CSV_FIELDS:
+                old = self.tank_csv.with_name(datetime.now().strftime("tank_log_old_%Y%m%d_%H%M%S.csv"))
+                os.rename(self.tank_csv, old)
+                print(f"CSV columns changed; old log saved as {old}")
 
         # Create CSV with header if it doesn't exist yet
         if not os.path.exists(self.tank_csv):
@@ -211,6 +246,7 @@ class Receiver:
             "tank1_switch": t1.get("switch"),
             "tank2_level": t2.get("level"),
             "tank2_switch": t2.get("switch"),
+            **{k: d.get(k) for k in WEATHER_FIELDS},
             "reason": d.get("reason"),
             "rssi": d.get("rssi"),
             "uptime_s": d.get("uptime_s"),
@@ -221,9 +257,13 @@ class Receiver:
         write_atomic(self.tank_latest, json.dumps(row, indent=2), mode="w")
 
         flag = "  <-- FLOAT CHANGED" if str(row["reason"]).endswith("_change") else ""
-        print(f"[{row['time']}] [TANK] TDS {row['tds_ppm']} ppm | EC {row['ec_us_cm']} uS/cm | "
-              f"Tank1 {row['tank1_level']} | Tank2 {row['tank2_level']} | "
-              f"RSSI {row['rssi']}{flag}")
+        print(f"[{row['time']}] [TANK] TDS {fmt(row['tds_ppm'], ' ppm')} | "
+              f"EC {fmt(row['ec_us_cm'], ' uS/cm')} | "
+              f"Tank1 {row['tank1_level']} | Tank2 {row['tank2_level']}{flag}")
+        print(f"{'':22}[WEATHER] Light {fmt(row['light_lux'], ' lux')} | "
+              f"Air {fmt(row['air_temp_c'], ' C')} | Hum {fmt(row['humidity_pct'], ' %')} | "
+              f"Press {fmt(row['pressure_hpa'], ' hPa')} | "
+              f"Rain {fmt(row['rain'])} ({fmt(row['rain_pct'], '%')}) | RSSI {fmt(row['rssi'])}")
 
         if self.emitter:
             self.emitter.emit("tank", {k: v for k, v in row.items() if k != "time"})
@@ -231,7 +271,8 @@ class Receiver:
             self.send_water_cloud(row)
 
     def send_water_cloud(self, row):
-        """hydro/water item: every cloud.water_interval_s (firmware sends every 5 s) + float changes."""
+        """hydro/water + hydro/env items: every cloud.water_interval_s (firmware sends every 5 s)
+        and on every float change. Column names match the DynamoDB table."""
         every = self.cfg.get("cloud", {}).get("water_interval_s", 60)
         now = time.monotonic()
         changed = str(row["reason"]).endswith("_change")
@@ -247,6 +288,17 @@ class Receiver:
             "rssi": row["rssi"],
             "uptime_s": row["uptime_s"],
         })
+        if any(row[k] is not None for k in WEATHER_FIELDS):
+            sent = self.emitter.cloud("env", {
+                "node": "tank",
+                "air_temp_c": row["air_temp_c"],
+                "humidity": row["humidity_pct"],          # table column is `humidity`
+                "light_lux": row["light_lux"],
+                "rain": rain_number(row["rain"]),          # table column is a Number
+                "rain_level": row["rain"] if isinstance(row["rain"], str) else None,
+                "rain_pct": row["rain_pct"],
+                "pressure_hpa": row["pressure_hpa"],
+            }) or sent
         if sent:
             self._last_water_cloud = now
 

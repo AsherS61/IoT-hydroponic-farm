@@ -20,7 +20,8 @@ topics:
   ai: terrarium/camera/ai           # Pi -> server    : AI service results
   alerts: terrarium/alerts          # Pi -> server    : harvest ready / stress / tank warnings
   # Tank monitor topics must match ../esp32-controller/Sensor_Node/src/main.cpp
-  tank_data: tank/data              # ESP32-S3 -> Pi  : JSON readings (TDS/EC, 2 float switches) every 5 s + on float change
+  tank_data: tank/data              # ESP32-S3 -> Pi  : JSON every 5 s + on float change: TDS/EC, 2 float switches,
+                                    #                   light_lux, air_temp_c, humidity_pct, pressure_hpa, rain* (null = no sensor)
   tank_status: tank/status          # ESP32-S3 -> Pi  : online/offline (retained, LWT)
   tank_cmd: tank/cmd                # Pi -> ESP32-S3  : "cal <ppm>" | "temp <C>" | "reset"
 
@@ -31,12 +32,12 @@ cloud:
   # Every item: {topic, ts, device, node, ...fields}. Also logged to logs/cloud.jsonl.
   enabled: true
   device: hydro-pi
-  water_interval_s: 60     # tank reading to the cloud at most this often (+ every float change); local CSV keeps all
+  water_interval_s: 60     # tank + weather reading to the cloud at most this often (+ every float change); local CSV keeps all
   topics:
     water: hydro/water     # node, tds_ppm, ec_us_cm, tank1_level, tank2_level, reason, rssi, uptime_s
     vision: hydro/vision   # one item per frame: frame_id, hole<N>_stage, hole<N>_area_cm2, hole<N>_coverage
     status: hydro/status   # node (camera|tank), status (online|offline)
-    # env: hydro/env       # air_temp_c, humidity, light_lux, rain - no sensor node for these yet
+    env: hydro/env         # node, air_temp_c, humidity, light_lux, rain (0 dry..3 heavy), rain_level, rain_pct, pressure_hpa
 
 tank:
   enabled: true            # receiver also subscribes to tank/* in terrarium.main
