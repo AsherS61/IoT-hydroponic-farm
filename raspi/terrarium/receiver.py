@@ -20,6 +20,8 @@ What it does:
       hydro/water   tank reading every cloud.water_interval_s and on every float change
       hydro/env     weather reading, same timing (only when at least one weather value is present)
       hydro/status  each board going online/offline
+      hydro/image/<frame_id>  raw JPEG (<= cloud.image_max_kb, at most every cloud.image_interval_s);
+                    an IoT Rule writes it to S3 as cloud.image_key, which the hydro/vision item references
 
 Topics, broker and paths come from config/config.yaml (--host/--port override the broker).
 
@@ -141,6 +143,8 @@ class Receiver:
         self._level = {"tank1": None, "tank2": None}
         self._tds_state = None
         self._last_water_cloud = None   # time.monotonic() of the last hydro/water item
+        self._last_image_cloud = None   # time.monotonic() of the last hydro/image upload
+        self._cloud_images = {}         # frame_id -> S3 key, for frames published to the cloud
 
         # Works with paho-mqtt 1.x (Raspberry Pi OS apt package) and 2.x (pip)
         client_id = cfg["mqtt"]["client_id"] + id_suffix
@@ -206,6 +210,32 @@ class Receiver:
         except queue.Full:  # pipeline is behind: drop the oldest frame, keep the newest
             self.images.get_nowait()
             self.images.put_nowait((name[:-4], bytes(data), t_recv))
+        self.send_image_cloud(name[:-4], data)
+
+    def send_image_cloud(self, frame_id, data):
+        """Raw JPEG -> hydro/image/<frame_id>. The bridge forwards it to AWS IoT; an IoT Rule
+        (SELECT * FROM 'hydro/image/+', S3 action, key images/${topic(3)}.jpg) stores it in S3."""
+        c = self.cfg.get("cloud", {})
+        topic = (c.get("topics") or {}).get("image") if c.get("enabled") else None
+        if not topic or not self.emitter:          # tools (bench) never upload
+            return
+        if len(data) > c.get("image_max_kb", 120) * 1024:
+            print(f"[{now_str()}] [CAM] {frame_id} is {len(data) // 1024} KB > image_max_kb: kept local only")
+            return
+        now = time.monotonic()
+        every = c.get("image_interval_s", 60)
+        if self._last_image_cloud is not None and now - self._last_image_cloud < every:
+            return
+        self.publish(f"{topic}/{frame_id}", bytes(data))
+        self._last_image_cloud = now
+        self._cloud_images[frame_id] = c.get("image_key", "images/{frame_id}.jpg").format(frame_id=frame_id)
+        while len(self._cloud_images) > 50:        # forget keys the pipeline never asked for
+            self._cloud_images.pop(next(iter(self._cloud_images)))
+        print(f"[{now_str()}] [CAM] -> cloud {topic}/{frame_id}")
+
+    def image_key(self, frame_id):
+        """S3 key of this frame if it was uploaded, else None (for the hydro/vision item)."""
+        return self._cloud_images.pop(frame_id, None)
 
     def handle_cam_status(self, status):
         print(f"[{now_str()}] [CAM] Status: {status}")

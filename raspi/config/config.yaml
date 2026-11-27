@@ -29,14 +29,21 @@ cloud:
   # DynamoDB items on hydro/*. The Mosquitto bridge on the Pi (/etc/mosquitto/conf.d, AWS IoT Core,
   # "topic hydro/<x> out 1") forwards them; an IoT Rule  SELECT * FROM 'hydro/+'  writes them to the
   # table (partition key `topic`, sort key `ts` = "2026-11-26T20:25:50.264", Bangkok time).
+  # Images: raw JPEG on hydro/image/<frame_id> (not matched by 'hydro/+'). Needs the bridge line
+  # "topic hydro/image/# out 1" and an IoT Rule  SELECT * FROM 'hydro/image/+'  with an S3 action,
+  # key images/${topic(3)}.jpg  (must match image_key below).
   # Every item: {topic, ts, device, node, ...fields}. Also logged to logs/cloud.jsonl.
   enabled: true
   device: hydro-pi
+  image_key: images/{frame_id}.jpg   # S3 key put in the hydro/vision item; same as the S3 rule's key
+  image_max_kb: 120        # AWS IoT max message is 128 KB; bigger frames stay local only
+  image_interval_s: 60     # at most one image per minute to S3 (camera period is capture.interval_s)
   water_interval_s: 60     # tank + weather reading to the cloud at most this often (+ every float change); local CSV keeps all
   topics:
     water: hydro/water     # node, tds_ppm, ec_us_cm, tank1_level, tank2_level, reason, rssi, uptime_s
-    vision: hydro/vision   # one item per frame: frame_id, hole<N>_stage, hole<N>_area_cm2, hole<N>_coverage
+    vision: hydro/vision   # one item per frame: frame_id, image_key (S3, if uploaded), hole<N>_stage, hole<N>_area_cm2, hole<N>_coverage
     status: hydro/status   # node (camera|tank), status (online|offline)
+    image: hydro/image     # raw JPEG on hydro/image/<frame_id> -> S3 (see above); remove to stop uploads
     env: hydro/env         # node, air_temp_c, humidity, light_lux, rain (0 DRY, 1 LIGHT, 2 RAIN, 3 HEAVY), rain_level, rain_pct, pressure_hpa
 
 tank:
