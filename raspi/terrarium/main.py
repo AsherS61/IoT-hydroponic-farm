@@ -53,6 +53,14 @@ class Pipeline:
                                        frame_id=frame_id, area_cm2=m.area_cm2)
         proc_ms = (time.perf_counter() - t0) * 1000
 
+        # One DynamoDB item per frame (hydro/vision); per-hole columns hole<N>_*
+        item = {"frame_id": frame_id}
+        for m in measures:
+            item[f"hole{m.hole}_stage"] = stages[m.hole]
+            item[f"hole{m.hole}_area_cm2"] = round(m.area_cm2, 2)
+            item[f"hole{m.hole}_coverage"] = round(m.coverage, 4)
+        self.emitter.cloud("vision", item)
+
         if save_raw_jpeg is not None:
             (self.raw_dir / f"{frame_id}.jpg").write_bytes(save_raw_jpeg)
         cv2.imwrite(str(self.ann_dir / f"{frame_id}.jpg"), annotate(img, mask, self.cal, measures, stages))

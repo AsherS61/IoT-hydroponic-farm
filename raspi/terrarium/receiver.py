@@ -12,6 +12,9 @@ What it does:
   - Prints every tank reading, appends it to data/tank_log.csv, keeps data/tank_latest.json
     and logs it to logs/tank.jsonl; alerts on water LOW, TDS out of range, node offline
   - Prints status changes (online/offline) from both boards
+  - Cloud (DynamoDB via the Mosquitto -> AWS IoT bridge, see cloud: in config.yaml):
+      hydro/water   tank reading every cloud.water_interval_s and on every float change
+      hydro/status  each board going online/offline
 
 Topics, broker and paths come from config/config.yaml (--host/--port override the broker).
 
@@ -101,6 +104,7 @@ class Receiver:
         self.tank_online = None
         self._level = {"tank1": None, "tank2": None}
         self._tds_state = None
+        self._last_water_cloud = None   # time.monotonic() of the last hydro/water item
 
         # Works with paho-mqtt 1.x (Raspberry Pi OS apt package) and 2.x (pip)
         client_id = cfg["mqtt"]["client_id"] + id_suffix
@@ -174,6 +178,8 @@ class Receiver:
             return
         was_known, self.camera_online = self.camera_online is not None, online
         cap = self.cfg["capture"]
+        if self.emitter:
+            self.emitter.cloud("status", {"node": "camera", "status": "online" if online else "offline"})
         if online and self.set_camera_interval:
             # Camera (re)booted with its 5 s default: use the Pi's period instead
             self.send_cam(f"interval:{int(cap['interval_s'] * 1000)}")
@@ -222,6 +228,27 @@ class Receiver:
         if self.emitter:
             self.emitter.emit("tank", {k: v for k, v in row.items() if k != "time"})
             self.check_tank_alerts(row)
+            self.send_water_cloud(row)
+
+    def send_water_cloud(self, row):
+        """hydro/water item: every cloud.water_interval_s (firmware sends every 5 s) + float changes."""
+        every = self.cfg.get("cloud", {}).get("water_interval_s", 60)
+        now = time.monotonic()
+        changed = str(row["reason"]).endswith("_change")
+        if not changed and self._last_water_cloud is not None and now - self._last_water_cloud < every:
+            return
+        sent = self.emitter.cloud("water", {
+            "node": "tank",
+            "tds_ppm": row["tds_ppm"],
+            "ec_us_cm": row["ec_us_cm"],
+            "tank1_level": row["tank1_level"],
+            "tank2_level": row["tank2_level"],
+            "reason": row["reason"],
+            "rssi": row["rssi"],
+            "uptime_s": row["uptime_s"],
+        })
+        if sent:
+            self._last_water_cloud = now
 
     def handle_tank_status(self, status):
         print(f"[{now_str()}] [TANK] Status: {status}")
@@ -229,6 +256,8 @@ class Receiver:
         if online == self.tank_online:
             return
         was_known, self.tank_online = self.tank_online is not None, online
+        if self.emitter:
+            self.emitter.cloud("status", {"node": "tank", "status": "online" if online else "offline"})
         if self.emitter and not online:
             self.emitter.alert("warning", None, "Tank sensor node offline")
         elif self.emitter and was_known:

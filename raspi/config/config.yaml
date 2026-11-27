@@ -24,6 +24,20 @@ topics:
   tank_status: tank/status          # ESP32-S3 -> Pi  : online/offline (retained, LWT)
   tank_cmd: tank/cmd                # Pi -> ESP32-S3  : "cal <ppm>" | "temp <C>" | "reset"
 
+cloud:
+  # DynamoDB items on hydro/*. The Mosquitto bridge on the Pi (/etc/mosquitto/conf.d, AWS IoT Core,
+  # "topic hydro/<x> out 1") forwards them; an IoT Rule  SELECT * FROM 'hydro/+'  writes them to the
+  # table (partition key `topic`, sort key `ts` = "2026-11-26T20:25:50.264", Bangkok time).
+  # Every item: {topic, ts, device, node, ...fields}. Also logged to logs/cloud.jsonl.
+  enabled: true
+  device: hydro-pi
+  water_interval_s: 60     # tank reading to the cloud at most this often (+ every float change); local CSV keeps all
+  topics:
+    water: hydro/water     # node, tds_ppm, ec_us_cm, tank1_level, tank2_level, reason, rssi, uptime_s
+    vision: hydro/vision   # one item per frame: frame_id, hole<N>_stage, hole<N>_area_cm2, hole<N>_coverage
+    status: hydro/status   # node (camera|tank), status (online|offline)
+    # env: hydro/env       # air_temp_c, humidity, light_lux, rain - no sensor node for these yet
+
 tank:
   enabled: true            # receiver also subscribes to tank/* in terrarium.main
   # Alert when TDS leaves this band (lettuce ~560-840 ppm; adjust for your crop / nutrient mix)
