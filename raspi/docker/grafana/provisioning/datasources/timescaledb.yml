@@ -1,0 +1,21 @@
+apiVersion: 1
+
+datasources:
+  - name: TimescaleDB
+    uid: farm-timescaledb
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: db:5432
+    user: grafana_ro
+    isDefault: true
+    editable: false
+    jsonData:
+      database: farm
+      sslmode: disable
+      timescaledb: true
+      postgresVersion: 1700
+      maxOpenConns: 5
+      maxIdleConns: 2
+      timeInterval: 5s
+    secureJsonData:
+      password: $GRAFANA_DB_PASSWORD

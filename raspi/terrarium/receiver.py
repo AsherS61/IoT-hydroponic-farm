@@ -66,11 +66,12 @@ import os
 import queue
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 import paho.mqtt.client as mqtt
 
 from . import config as C
+from .db import Store
 from .events import Emitter
 
 try:
@@ -84,8 +85,15 @@ CSV_FIELDS = [
     "tank1_level", "tank1_switch", "tank2_level", "tank2_switch",
     "light_lux", "air_temp_c", "humidity_pct", "pressure_hpa",
     "rain", "rain_pct", "rain_mv", "rain_do",
+    "pump_state", "pump_mode", "pump_locked", "pump_reason", "pump_run_s",
     "reason", "rssi", "uptime_s",
 ]
+# tank/data "reason" values that are sent to the cloud right away (not only every water_interval_s)
+IMMEDIATE_REASONS = ("tank1_change", "tank2_change", "pump_on", "pump_off")
+PUMP_REASON_TEXT = {
+    "timeout": "ran 2 min but Tank 1 never reached HIGH (pump dry, hose blocked or float stuck?)",
+    "too_many_runs": "started too often in the last hour (leak or float bouncing?)",
+}
 WEATHER_FIELDS = ["light_lux", "air_temp_c", "humidity_pct", "pressure_hpa",
                   "rain", "rain_pct", "rain_mv", "rain_do"]
 # Read on the Pi's I2C bus (the rest of WEATHER_FIELDS still comes from the tank node)
@@ -316,7 +324,7 @@ class Receiver:
 
     def __init__(self, cfg, emitter: Emitter | None = None, save_images=True,
                  set_camera_interval=True, tank=True, host=None, port=None, id_suffix="",
-                 pi_sensors=True):
+                 pi_sensors=True, database=True):
         self.cfg = cfg
         t = cfg["topics"]
         self.TOPIC_CAM_IMAGE = t["image"]
@@ -359,6 +367,7 @@ class Receiver:
         self.tank_online = None
         self._level = {"tank1": None, "tank2": None}
         self._tds_state = None
+        self._pump_prev = None          # (on, locked, reason) of the last tank row
         self._last_water_cloud = None   # time.monotonic() of the last hydro/water item
         self._last_image_cloud = None   # time.monotonic() of the last hydro/image upload
         self._cloud_images = {}         # frame_id -> S3 key, for frames sent to the cloud
@@ -382,6 +391,11 @@ class Receiver:
         # emitter.cloud is called from the MQTT thread and the Pi thread
         self._cloud_lock = threading.Lock()
 
+        # Local TimescaleDB (+ DynamoDB sync through cloud_outbox). Started in start()/run_forever()
+        # only when an emitter is set, so tools never write to the database.
+        self.use_database = database and Store.configured(cfg)
+        self.store: Store | None = None
+
         # Works with paho-mqtt 1.x (Raspberry Pi OS apt package) and 2.x (pip)
         client_id = cfg["mqtt"]["client_id"] + id_suffix
         try:
@@ -400,6 +414,7 @@ class Receiver:
     # ---------------- connection ----------------
     def start(self):
         """Connect and run the network loop in a background thread (for terrarium.main / tools)."""
+        self._start_store()
         self._start_pi_sensors()
         self.client.connect(self.host, self.port, keepalive=60)
         self.client.loop_start()
@@ -408,8 +423,11 @@ class Receiver:
         self._pi_stop.set()
         self.client.loop_stop()
         self.client.disconnect()
+        if self.store:
+            self.store.close()           # writes what is still buffered
 
     def run_forever(self):
+        self._start_store()
         self._start_pi_sensors()
         self.client.connect(self.host, self.port, keepalive=60)
         print(f"Images    -> {self.img_dir}")
@@ -421,6 +439,8 @@ class Receiver:
             print("\nStopped")
         finally:
             self._pi_stop.set()
+            if self.store:
+                self.store.close()
 
     def publish(self, topic, payload, retain=False):
         self.client.publish(topic, payload, qos=0, retain=retain)
@@ -432,6 +452,32 @@ class Receiver:
     def send_tank(self, cmd):
         """"cal <ppm>" | "temp <C>" | "reset" """
         self.publish(self.TOPIC_TANK_CMD, cmd)
+
+    # ---------------- local DB + cloud routing ----------------
+    def _start_store(self):
+        if not self.use_database or self.store is not None or self.emitter is None:
+            return
+        store = Store(self.cfg)
+        if store.start():
+            self.store = store
+
+    def send_cloud(self, kind, item):
+        """One cloud item (water | env | status | vision ...). With db.cloud_sync: outbox it is
+        queued in the local DB and the sync thread writes it to DynamoDB, so nothing is lost
+        while offline; otherwise it goes through the emitter (MQTT -> IoT bridge) as before.
+        terrarium.main can call this for hydro/vision items too."""
+        if self.store and self.store.sync_enabled:
+            return self.store.outbox(kind, item)
+        if self.emitter:
+            return self.emitter.cloud(kind, item)
+        return False
+
+    def _alert(self, node, level, ref, message, **extra):
+        """emitter.alert + an `events` row for the dashboard."""
+        if self.emitter:
+            self.emitter.alert(level, ref, message, **extra)
+        if self.store:
+            self.store.add_event("alert", node, level, message)
 
     # ---------------- Pi I2C sensors ----------------
     def _start_pi_sensors(self):
@@ -454,6 +500,8 @@ class Receiver:
                 r = sensors.read()
                 with self._pi_lock:
                     self._pi_latest, self._pi_time = r, time.monotonic()
+                if self.store:
+                    self.store.add_weather(r)
                 if first:
                     print(f"[{now_str()}] [PI] First reading: " + self._pi_line(r))
                     first = False
@@ -491,7 +539,7 @@ class Receiver:
         if not self.emitter:
             return
         with self._cloud_lock:
-            self.emitter.cloud("env", {
+            self.send_cloud("env", {
                 "node": "tank",                             # same node as the merged rows
                 "air_temp_c": r["air_temp_c"],
                 "humidity": r["humidity_pct"],              # table column is `humidity`
@@ -557,7 +605,7 @@ class Receiver:
             import boto3
             self._s3 = boto3.client("s3", region_name=c.get("s3_region", "ap-southeast-1"))
         except Exception as e:
-            print(f"[{now_str()}] [CAM] S3 disabled ({e}); run: .venv/bin/pip install boto3, then aws configure")
+            print(f"[{now_str()}] [CAM] S3 disabled ({e}); install python3-boto3 and run aws configure")
             self._uploader = False
             return False
         self._uploader = threading.Thread(target=self._upload_loop, name="s3-upload", daemon=True)
@@ -583,18 +631,20 @@ class Receiver:
         if online == self.camera_online:
             return
         was_known, self.camera_online = self.camera_online is not None, online
+        if self.store:
+            self.store.add_event("status", "camera", "online" if online else "offline")
         cap = self.cfg["capture"]
         if self.emitter:
             with self._cloud_lock:
-                self.emitter.cloud("status", {"node": "camera", "status": "online" if online else "offline"})
+                self.send_cloud("status", {"node": "camera", "status": "online" if online else "offline"})
         if online and self.set_camera_interval:
             # Camera (re)booted with its 5 s default: use the Pi's period instead
             self.send_cam(f"interval:{int(cap['interval_s'] * 1000)}")
             self.send_cam("flash_on" if cap.get("flash") else "flash_off")
         if self.emitter and not online:
-            self.emitter.alert("warning", None, "Camera offline")
+            self._alert("camera", "warning", None, "Camera offline")
         elif self.emitter and was_known:
-            self.emitter.alert("info", None, "Camera back online")
+            self._alert("camera", "info", None, "Camera back online")
 
     def handle_tank(self, data):
         try:
@@ -618,6 +668,7 @@ class Receiver:
 
         t1 = d.get("tank1", {}) or {}
         t2 = d.get("tank2", {}) or {}
+        pump = d.get("pump", {}) or {}
         row = {
             "time": now_str(),
             "tds_ppm": d.get("tds_ppm"),
@@ -629,6 +680,11 @@ class Receiver:
             "tank2_level": t2.get("level"),
             "tank2_switch": t2.get("switch"),
             **weather,
+            "pump_state": pump.get("state"),
+            "pump_mode": pump.get("mode"),
+            "pump_locked": pump.get("locked"),
+            "pump_reason": pump.get("reason"),
+            "pump_run_s": pump.get("run_s"),
             "reason": d.get("reason"),
             "rssi": d.get("rssi"),
             "uptime_s": d.get("uptime_s"),
@@ -637,11 +693,15 @@ class Receiver:
         with open(self.tank_csv, "a", newline="") as f:
             csv.DictWriter(f, fieldnames=CSV_FIELDS).writerow(row)
         write_atomic(self.tank_latest, json.dumps(row, indent=2), mode="w")
+        if self.store:
+            self.store.add_tank(row, datetime.now(timezone.utc))
 
-        flag = "  <-- FLOAT CHANGED" if str(row["reason"]).endswith("_change") else ""
+        flag = {"tank1_change": "  <-- FLOAT CHANGED", "tank2_change": "  <-- FLOAT CHANGED",
+                "pump_on": "  <-- PUMP ON", "pump_off": "  <-- PUMP OFF"}.get(row["reason"], "")
+        pump_txt = ("LOCKED" if row["pump_locked"] else fmt(row["pump_state"])) if pump else "-"
         print(f"[{row['time']}] [TANK] TDS {fmt(row['tds_ppm'], ' ppm')} | "
               f"EC {fmt(row['ec_us_cm'], ' uS/cm')} | "
-              f"Tank1 {row['tank1_level']} | Tank2 {row['tank2_level']}{flag}")
+              f"Tank1 {row['tank1_level']} | Tank2 {row['tank2_level']} | Pump {pump_txt}{flag}")
         print(f"{'':22}[WEATHER] Light {fmt(row['light_lux'], ' lux')} | "
               f"Air {fmt(row['air_temp_c'], ' C')} | Hum {fmt(row['humidity_pct'], ' %')} | "
               f"Press {fmt(row['pressure_hpa'], ' hPa')} | "
@@ -657,22 +717,25 @@ class Receiver:
         and on every float change. Column names match the DynamoDB table."""
         every = self.cfg.get("cloud", {}).get("water_interval_s", 60)
         now = time.monotonic()
-        changed = str(row["reason"]).endswith("_change")
+        changed = row["reason"] in IMMEDIATE_REASONS
         if not changed and self._last_water_cloud is not None and now - self._last_water_cloud < every:
             return
         with self._cloud_lock:
-            sent = self.emitter.cloud("water", {
+            sent = self.send_cloud("water", {
                 "node": "tank",
                 "tds_ppm": row["tds_ppm"],
                 "ec_us_cm": row["ec_us_cm"],
                 "tank1_level": row["tank1_level"],
                 "tank2_level": row["tank2_level"],
+                "pump_state": row["pump_state"],
+                "pump_locked": row["pump_locked"],
+                "pump_reason": row["pump_reason"],
                 "reason": row["reason"],
                 "rssi": row["rssi"],
                 "uptime_s": row["uptime_s"],
             })
             if any(row[k] is not None for k in WEATHER_FIELDS):
-                sent = self.emitter.cloud("env", {
+                sent = self.send_cloud("env", {
                     "node": "tank",
                     "air_temp_c": row["air_temp_c"],
                     "humidity": row["humidity_pct"],          # table column is `humidity`
@@ -691,24 +754,61 @@ class Receiver:
         if online == self.tank_online:
             return
         was_known, self.tank_online = self.tank_online is not None, online
+        if self.store:
+            self.store.add_event("status", "tank", "online" if online else "offline")
         if self.emitter:
             with self._cloud_lock:
-                self.emitter.cloud("status", {"node": "tank", "status": "online" if online else "offline"})
+                self.send_cloud("status", {"node": "tank", "status": "online" if online else "offline"})
         if self.emitter and not online:
-            self.emitter.alert("warning", None, "Tank sensor node offline")
+            self._alert("tank", "warning", None, "Tank sensor node offline")
         elif self.emitter and was_known:
-            self.emitter.alert("info", None, "Tank sensor node back online")
+            self._alert("tank", "info", None, "Tank sensor node back online")
+
+    def send_pump(self, cmd):
+        """"on [seconds]" | "off" | "auto" | "reset" | "" (status)  -> tank/cmd "pump ..." """
+        self.send_tank(f"pump {cmd}".strip())
+
+    def check_pump_alerts(self, row):
+        """Refill pump (Tank 2 -> Tank 1) alerts, on transitions only."""
+        if row["pump_state"] is None:                # older firmware without a pump
+            return
+        on, locked, why = row["pump_state"] == "ON", bool(row["pump_locked"]), row["pump_reason"]
+        prev, self._pump_prev = self._pump_prev, (on, locked, why)
+        if prev is None:                             # first reading after start
+            if locked:
+                self._alert("pump", "warning", None, f"Refill pump is LOCKED: {PUMP_REASON_TEXT.get(why, why)}. "
+                            "Fix it, then send 'pump reset'.", pump_reason=why)
+            return
+        was_on, was_locked, _ = prev
+        if on and not was_on:
+            self._alert("pump", "info", None, "Refill pump ON (manual)" if why == "manual"
+                        else "Refill pump ON - Tank 1 LOW, filling from Tank 2", pump_reason=why)
+        elif was_on and not on:
+            run = row["pump_run_s"]
+            if why == "source_empty":
+                self._alert("pump", "warning", None, "Refill pump stopped - Tank 2 (reserve) is empty, "
+                            "refill Tank 2", pump_reason=why)
+            elif why != "timeout":                   # timeout is reported as LOCKED below
+                text = {"full": "Tank 1 full", "manual_off": "switched off", "manual_done": "manual run done"}
+                self._alert("pump", "info", None, f"Refill pump OFF - {text.get(why, why)}"
+                            + (f" (ran {run} s)" if run is not None else ""), pump_reason=why)
+        if locked and not was_locked:
+            self._alert("pump", "warning", None, f"Refill pump LOCKED: {PUMP_REASON_TEXT.get(why, why)}. "
+                        "Check pump, hose and floats, then send 'pump reset'.", pump_reason=why)
+        elif was_locked and not locked:
+            self._alert("pump", "info", None, "Refill pump unlocked", pump_reason=why)
 
     def check_tank_alerts(self, row):
         """Alerts fire on transitions only, never on every 5 s reading."""
+        self.check_pump_alerts(row)
         for tank in ("tank1", "tank2"):
             level, prev = row[f"{tank}_level"], self._level[tank]
             self._level[tank] = level
             name = tank.replace("tank", "Tank ")
             if level == "LOW" and prev != "LOW":
-                self.emitter.alert("warning", None, f"{name} water LOW - refill needed", tank=tank)
+                self._alert("tank", "warning", None, f"{name} water LOW - refill needed", tank=tank)
             elif level == "HIGH" and prev == "LOW":
-                self.emitter.alert("info", None, f"{name} water back to HIGH", tank=tank)
+                self._alert("tank", "info", None, f"{name} water back to HIGH", tank=tank)
 
         tds = row["tds_ppm"]
         lo, hi = self.cfg.get("tank", {}).get("tds_min_ppm"), self.cfg.get("tank", {}).get("tds_max_ppm")
@@ -719,11 +819,11 @@ class Receiver:
         if state == prev:
             return
         if state == "low":
-            self.emitter.alert("warning", None, f"Nutrient TDS low: {tds:.0f} ppm (< {lo})", tds_ppm=tds)
+            self._alert("tank", "warning", None, f"Nutrient TDS low: {tds:.0f} ppm (< {lo})", tds_ppm=tds)
         elif state == "high":
-            self.emitter.alert("warning", None, f"Nutrient TDS high: {tds:.0f} ppm (> {hi})", tds_ppm=tds)
+            self._alert("tank", "warning", None, f"Nutrient TDS high: {tds:.0f} ppm (> {hi})", tds_ppm=tds)
         elif prev is not None:
-            self.emitter.alert("info", None, f"Nutrient TDS back in range: {tds:.0f} ppm", tds_ppm=tds)
+            self._alert("tank", "info", None, f"Nutrient TDS back in range: {tds:.0f} ppm", tds_ppm=tds)
 
     # ---------------- MQTT callbacks ----------------
     def on_connect(self, client, userdata, flags, rc, properties=None):
