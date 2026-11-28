@@ -1,21 +1,17 @@
 /*
- * Tank + Weather Monitor - ESP32-S3-N16R8
+ * Tank Monitor - ESP32-S3-N16R8
  *   - 2 float switches (one per water tank)
  *   - 1 analog TDS/EC sensor (DFRobot Gravity style)
- *   - BH1750 light sensor (I2C)
- *   - AHT20+BMP280 combo (I2C): air temperature, humidity, pressure
  *   - Rain sensor (AO + DO)
  *   - Sends all data to a Raspberry Pi MQTT broker (Mosquitto) on the local network
  *   - Prints every payload it sends to the Serial Monitor
+ *   (BH1750 and AHT20+BMP280 are connected to the Raspberry Pi, not this board.)
  *
  * Wiring (power all sensors from 3V3):
  *   Tank 1 float : wire 1 -> GPIO 4,  wire 2 -> GND
  *   Tank 2 float : wire 1 -> GPIO 5,  wire 2 -> GND
  *   TDS module   : VCC -> 3V3, GND -> GND, A -> GPIO 1
  *   Rain module  : VCC -> 3V3, GND -> GND, AO -> GPIO 2, DO -> GPIO 6
- *   I2C bus      : SDA -> GPIO 8, SCL -> GPIO 9 (BH1750 and AHT20+BMP280 share these)
- *
- * A missing I2C sensor is sent as null; everything else keeps working.
  *
  * MQTT topics:
  *   tank/data    <- JSON with all readings (every PUBLISH_INTERVAL_MS, and right away when a float changes)
@@ -31,10 +27,6 @@
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
-#include <Wire.h>
-#include <BH1750.h>
-#include <Adafruit_AHTX0.h>
-#include <Adafruit_BMP280.h>
 #include <stdarg.h>
 
 // ======================= CONFIG - EDIT THIS =======================
@@ -59,19 +51,11 @@ const unsigned long PUBLISH_INTERVAL_MS = 5000;  // send data every 5 s
 #define TDS_PIN      1        // ADC1 (works while WiFi is on; ADC2 pins do not)
 #define RAIN_AO      2        // ADC1
 #define RAIN_DO      6
-#define I2C_SDA      8
-#define I2C_SCL      9
 
 // ---------- Rain calibration ----------
 // Read "rain_mv" with the plate DRY, then WET, and put the numbers here.
 int RAIN_DRY_MV = 3200;
 int RAIN_WET_MV = 800;
-
-// ---------- Weather sensors ----------
-BH1750          lightMeter;
-Adafruit_AHTX0  aht;
-Adafruit_BMP280 bmp;
-bool hasBH1750 = false, hasAHT = false, hasBMP = false;
 
 // ---------- Float settings ----------
 #define DEBOUNCE_MS  50
@@ -258,27 +242,6 @@ void publishData(const char *reason) {
   t2["level"]  = tank2.isWaterHigh() ? "HIGH" : "LOW";
   t2["switch"] = tank2.isClosed() ? "CLOSED" : "OPEN";
 
-  // --- Light ---
-  if (hasBH1750) {
-    float lux = lightMeter.readLightLevel();
-    if (lux >= 0) doc["light_lux"] = round(lux * 10) / 10.0;
-    else          doc["light_lux"] = nullptr;
-  } else doc["light_lux"] = nullptr;
-
-  // --- Air temperature / humidity (AHT20) ---
-  sensors_event_t hum, temp;
-  if (hasAHT && aht.getEvent(&hum, &temp)) {
-    doc["air_temp_c"]   = round(temp.temperature * 10) / 10.0;
-    doc["humidity_pct"] = round(hum.relative_humidity * 10) / 10.0;
-  } else {
-    doc["air_temp_c"]   = nullptr;
-    doc["humidity_pct"] = nullptr;
-  }
-
-  // --- Pressure (BMP280) ---
-  if (hasBMP) doc["pressure_hpa"] = round(bmp.readPressure() / 10.0) / 10.0;  // Pa -> hPa, 1 decimal
-  else        doc["pressure_hpa"] = nullptr;
-
   // --- Rain ---
   long sum = 0;
   for (int i = 0; i < 10; i++) { sum += analogReadMilliVolts(RAIN_AO); delay(2); }
@@ -324,23 +287,6 @@ void setup() {
   // --- Rain sensor ---
   analogSetPinAttenuation(RAIN_AO, ADC_11db);
   pinMode(RAIN_DO, INPUT);
-
-  // --- I2C sensors ---
-  Wire.begin(I2C_SDA, I2C_SCL);
-  Wire.setClock(100000);
-  hasBH1750 = lightMeter.begin(BH1750::CONTINUOUS_HIGH_RES_MODE, 0x23, &Wire) ||
-              lightMeter.begin(BH1750::CONTINUOUS_HIGH_RES_MODE, 0x5C, &Wire);
-  hasAHT = aht.begin(&Wire);
-  hasBMP = bmp.begin(0x77) || bmp.begin(0x76);
-  if (hasBMP) {
-    bmp.setSampling(Adafruit_BMP280::MODE_NORMAL,
-                    Adafruit_BMP280::SAMPLING_X2,
-                    Adafruit_BMP280::SAMPLING_X16,
-                    Adafruit_BMP280::FILTER_X16,
-                    Adafruit_BMP280::STANDBY_MS_500);
-  }
-  logf("BH1750: %s | AHT20: %s | BMP280: %s\r\n",
-       hasBH1750 ? "OK" : "NOT FOUND", hasAHT ? "OK" : "NOT FOUND", hasBMP ? "OK" : "NOT FOUND");
 
   clientId = "esp32-tank-" + String((uint32_t)ESP.getEfuseMac(), HEX);
   mqtt.setServer(MQTT_HOST, MQTT_PORT);

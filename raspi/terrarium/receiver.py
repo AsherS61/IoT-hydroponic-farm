@@ -1,24 +1,35 @@
 #!/usr/bin/env python3
 """
-Raspberry Pi 5: one MQTT receiver for both boards.
+Raspberry Pi 5: one MQTT receiver for both boards + the Pi's own I2C weather sensors.
 
   ESP32-CAM (AI Thinker)  -> esp32cam/image (JPEG), esp32cam/status
-  ESP32-S3 tank+weather   -> tank/data (JSON),       tank/status
+  ESP32-S3 tank node      -> tank/data (JSON),       tank/status
      tank:    tds_ppm, ec_us_cm, tds_v, k_value, tank1/tank2 {level, switch}
-     weather: light_lux (BH1750), air_temp_c + humidity_pct (AHT20), pressure_hpa (BMP280),
-              rain, rain_pct, rain_mv, rain_do (rain plate)   - any can be null (sensor missing)
+     rain:    rain, rain_pct, rain_mv, rain_do (rain plate)
+  Pi I2C bus 1 (read here, not over MQTT)
+     light_lux (BH1750), air_temp_c + humidity_pct (AHT20), pressure_hpa (BMP280)
+  Any value can be null (sensor missing).
+
+Pi wiring (power the sensors from 3.3 V, not 5 V; both boards share the same 4 wires):
+    VCC -> pin 1 (3.3V)   GND -> pin 6   SDA -> pin 3 (GPIO2)   SCL -> pin 5 (GPIO3)
+    One-time: sudo raspi-config nonint do_i2c 0 ; sudo apt install python3-smbus2 i2c-tools
+    Check:    i2cdetect -y 1   ->  23 (BH1750), 38 (AHT20), 77 or 76 (BMP280)
 
 What it does:
   - Saves every camera image as data/raw/img_YYYYMMDD_HHMMSS_mmm.jpg + keeps data/latest.jpg
   - Queues every image on Receiver.images for the vision pipeline (terrarium.main)
   - When the camera comes online, sets its auto-capture period to capture.interval_s
+  - Reads the Pi sensors every pi_sensors.interval_s in a background thread and merges the
+    latest reading into each tank row (a reading older than 3 intervals counts as missing)
   - Prints every tank + weather reading, appends it to data/tank_log.csv (an older CSV with
     different columns is kept as tank_log_old_<time>.csv), keeps data/tank_latest.json
     and logs it to logs/tank.jsonl; alerts on water LOW, TDS out of range, node offline
   - Prints status changes (online/offline) from both boards
   - Cloud (DynamoDB via the Mosquitto -> AWS IoT bridge, see cloud: in config.yaml):
       hydro/water   tank reading every cloud.water_interval_s and on every float change
-      hydro/env     weather reading, same timing (only when at least one weather value is present)
+      hydro/env     weather reading, same timing (only when at least one weather value is present).
+                    If the tank node sends nothing for a while, the Pi readings are still sent
+                    on their own (node "tank", rain fields null) so env data keeps flowing.
       hydro/status  each board going online/offline
   - Images go straight to S3 with boto3 (not over MQTT): at most every cloud.image_interval_s,
     to s3://cloud.s3_bucket/cloud.image_key, uploaded in a background thread so MQTT never
@@ -26,11 +37,17 @@ What it does:
     from `aws configure` on the Pi (IAM user with s3:PutObject on <bucket>/vision/*).
 
 Topics, broker and paths come from config/config.yaml (--host/--port override the broker).
+Optional config block (defaults shown, it can be left out):
+    pi_sensors:
+      enabled: true
+      i2c_bus: 1
+      interval_s: 5
 
 Usage (from raspi/):
     python -m terrarium.main                     # receiver + vision pipeline (the service)
     python -m terrarium.receiver                 # receiver only: save images + tank data, no vision
     python -m terrarium.receiver --host 127.0.0.1 --port 1883
+    Run only one of these at a time if both would read the I2C sensors.
 
 Send commands from another terminal:
     Camera:  mosquitto_pub -t esp32cam/cmd -m capture
@@ -56,6 +73,12 @@ import paho.mqtt.client as mqtt
 from . import config as C
 from .events import Emitter
 
+try:
+    from smbus2 import SMBus, i2c_msg
+except ImportError:  # receiver still runs (MQTT only) without smbus2
+    SMBus = None
+    i2c_msg = None
+
 CSV_FIELDS = [
     "time", "tds_ppm", "ec_us_cm", "tds_v", "k_value",
     "tank1_level", "tank1_switch", "tank2_level", "tank2_switch",
@@ -65,6 +88,8 @@ CSV_FIELDS = [
 ]
 WEATHER_FIELDS = ["light_lux", "air_temp_c", "humidity_pct", "pressure_hpa",
                   "rain", "rain_pct", "rain_mv", "rain_do"]
+# Read on the Pi's I2C bus (the rest of WEATHER_FIELDS still comes from the tank node)
+PI_FIELDS = ["light_lux", "air_temp_c", "humidity_pct", "pressure_hpa"]
 # Sensor_Node firmware sends DRY|LIGHT|RAIN|HEAVY (the test sketch printed "LIGHT RAIN"/"HEAVY RAIN")
 RAIN_LEVELS = {"DRY": 0, "LIGHT": 1, "LIGHT RAIN": 1, "RAIN": 2, "HEAVY": 3, "HEAVY RAIN": 3}
 
@@ -97,12 +122,201 @@ def write_atomic(path, data, mode="wb"):
     os.replace(tmp, path)
 
 
+# =====================================================================
+#                 Pi I2C sensor drivers (smbus2, no extra libs)
+# =====================================================================
+class BH1750:
+    """Light sensor. Address 0x23 (ADDR pin to GND/open) or 0x5C (ADDR to 3.3V)."""
+    CONT_HIGH_RES = 0x10
+
+    def __init__(self, bus, addresses=(0x23, 0x5C)):
+        self.bus = bus
+        self.addr = None
+        for a in addresses:
+            try:
+                bus.write_byte(a, 0x01)               # power on
+                bus.write_byte(a, self.CONT_HIGH_RES)
+                self.addr = a
+                break
+            except OSError:
+                continue
+        if self.addr is None:
+            raise OSError("BH1750 not found")
+        time.sleep(0.18)                              # first measurement
+
+    def read_lux(self):
+        msg = i2c_msg.read(self.addr, 2)
+        self.bus.i2c_rdwr(msg)
+        hi, lo = list(msg)
+        return ((hi << 8) | lo) / 1.2
+
+
+class AHT20:
+    """Temperature + humidity. Address 0x38."""
+    ADDR = 0x38
+
+    def __init__(self, bus):
+        self.bus = bus
+        time.sleep(0.04)
+        if not self._status() & 0x08:                 # not calibrated -> initialise
+            self.bus.i2c_rdwr(i2c_msg.write(self.ADDR, [0xBE, 0x08, 0x00]))
+            time.sleep(0.01)
+
+    def _status(self):
+        msg = i2c_msg.read(self.ADDR, 1)
+        self.bus.i2c_rdwr(msg)
+        return list(msg)[0]
+
+    def read(self):
+        self.bus.i2c_rdwr(i2c_msg.write(self.ADDR, [0xAC, 0x33, 0x00]))
+        time.sleep(0.08)
+        for _ in range(5):                            # wait while busy
+            msg = i2c_msg.read(self.ADDR, 7)
+            self.bus.i2c_rdwr(msg)
+            d = list(msg)
+            if not d[0] & 0x80:
+                break
+            time.sleep(0.02)
+        else:
+            raise OSError("AHT20 busy")
+        raw_h = (d[1] << 12) | (d[2] << 4) | (d[3] >> 4)
+        raw_t = ((d[3] & 0x0F) << 16) | (d[4] << 8) | d[5]
+        return raw_t * 200.0 / (1 << 20) - 50.0, raw_h * 100.0 / (1 << 20)
+
+
+class BMP280:
+    """Pressure + temperature. Address 0x77 (most AHT20+BMP280 combos) or 0x76."""
+
+    def __init__(self, bus, addresses=(0x77, 0x76)):
+        self.bus = bus
+        self.addr = None
+        for a in addresses:
+            try:
+                if bus.read_byte_data(a, 0xD0) == 0x58:   # BMP280 chip id
+                    self.addr = a
+                    break
+            except OSError:
+                continue
+        if self.addr is None:
+            raise OSError("BMP280 not found (chip id 0x60 at 0x76/0x77 would be a BME280)")
+
+        c = bus.read_i2c_block_data(self.addr, 0x88, 24)
+
+        def u16(i): return c[i] | (c[i + 1] << 8)
+        def s16(i): v = u16(i); return v - 65536 if v > 32767 else v
+
+        self.set_calibration(u16(0), s16(2), s16(4),
+                             u16(6), s16(8), s16(10), s16(12), s16(14),
+                             s16(16), s16(18), s16(20), s16(22))
+        # config: standby 500 ms, IIR filter x16 ; ctrl_meas: temp x2, press x16, normal mode
+        bus.write_byte_data(self.addr, 0xF5, 0x90)
+        bus.write_byte_data(self.addr, 0xF4, 0x57)
+        time.sleep(0.1)
+
+    def set_calibration(self, T1, T2, T3, P1, P2, P3, P4, P5, P6, P7, P8, P9):
+        self.T = (T1, T2, T3)
+        self.P = (P1, P2, P3, P4, P5, P6, P7, P8, P9)
+
+    def compensate(self, adc_t, adc_p):
+        """Bosch datasheet floating-point formulas. Returns (temp_C, pressure_Pa)."""
+        T1, T2, T3 = self.T
+        P1, P2, P3, P4, P5, P6, P7, P8, P9 = self.P
+        v1 = (adc_t / 16384.0 - T1 / 1024.0) * T2
+        v2 = ((adc_t / 131072.0 - T1 / 8192.0) ** 2) * T3
+        t_fine = v1 + v2
+        temp = t_fine / 5120.0
+
+        v1 = t_fine / 2.0 - 64000.0
+        v2 = v1 * v1 * P6 / 32768.0
+        v2 = v2 + v1 * P5 * 2.0
+        v2 = v2 / 4.0 + P4 * 65536.0
+        v1 = (P3 * v1 * v1 / 524288.0 + P2 * v1) / 524288.0
+        v1 = (1.0 + v1 / 32768.0) * P1
+        if v1 == 0:
+            return temp, None
+        p = 1048576.0 - adc_p
+        p = (p - v2 / 4096.0) * 6250.0 / v1
+        v1 = P9 * p * p / 2147483648.0
+        v2 = p * P8 / 32768.0
+        return temp, p + (v1 + v2 + P7) / 16.0
+
+    def read(self):
+        d = self.bus.read_i2c_block_data(self.addr, 0xF7, 6)
+        adc_p = (d[0] << 12) | (d[1] << 4) | (d[2] >> 4)
+        adc_t = (d[3] << 12) | (d[4] << 4) | (d[5] >> 4)
+        return self.compensate(adc_t, adc_p)
+
+
+class PiSensors:
+    """Owns the I2C bus. A sensor that fails is dropped and retried on the next read,
+    so it can be plugged in (or come back) without restarting."""
+
+    def __init__(self, bus_no=1):
+        self.bus = None
+        self.light = self.aht = self.bmp = None
+        if SMBus is None:
+            print(f"[{now_str()}] [PI] smbus2 not installed -> Pi sensors off (sudo apt install python3-smbus2)")
+            return
+        try:
+            self.bus = SMBus(bus_no)
+        except OSError as e:
+            print(f"[{now_str()}] [PI] Cannot open I2C bus {bus_no} ({e}) -> enable I2C with raspi-config")
+            return
+        self._init_missing(report=True)
+
+    @property
+    def enabled(self):
+        return self.bus is not None
+
+    def _init_missing(self, report=False):
+        for name, attr, cls in (("BH1750", "light", BH1750), ("AHT20", "aht", AHT20),
+                                ("BMP280", "bmp", BMP280)):
+            if getattr(self, attr) is None:
+                try:
+                    setattr(self, attr, cls(self.bus))
+                    print(f"[{now_str()}] [PI] {name}: OK")
+                except OSError as e:
+                    if report:
+                        print(f"[{now_str()}] [PI] {name}: NOT FOUND ({e})")
+
+    def read(self):
+        """{light_lux, air_temp_c, humidity_pct, pressure_hpa}, None for missing values."""
+        self._init_missing()
+        r = {k: None for k in PI_FIELDS}
+        if self.light:
+            try:
+                r["light_lux"] = round(self.light.read_lux(), 1)
+            except OSError:
+                self.light = None
+                print(f"[{now_str()}] [PI] BH1750 read failed, will retry")
+        if self.aht:
+            try:
+                t, h = self.aht.read()
+                r["air_temp_c"], r["humidity_pct"] = round(t, 1), round(h, 1)
+            except OSError:
+                self.aht = None
+                print(f"[{now_str()}] [PI] AHT20 read failed, will retry")
+        if self.bmp:
+            try:
+                _, p = self.bmp.read()
+                r["pressure_hpa"] = None if p is None else round(p / 100.0, 1)
+            except OSError:
+                self.bmp = None
+                print(f"[{now_str()}] [PI] BMP280 read failed, will retry")
+        return r
+
+
+# =====================================================================
+#                              Receiver
+# =====================================================================
 class Receiver:
     """emitter: optional events.Emitter (tank log + alerts); set it after construction if it
-    needs Receiver.publish. save_images=False / set_camera_interval=False are for tools."""
+    needs Receiver.publish. save_images=False / set_camera_interval=False / pi_sensors=False
+    are for tools."""
 
     def __init__(self, cfg, emitter: Emitter | None = None, save_images=True,
-                 set_camera_interval=True, tank=True, host=None, port=None, id_suffix=""):
+                 set_camera_interval=True, tank=True, host=None, port=None, id_suffix="",
+                 pi_sensors=True):
         self.cfg = cfg
         t = cfg["topics"]
         self.TOPIC_CAM_IMAGE = t["image"]
@@ -152,6 +366,22 @@ class Receiver:
         self._s3 = None
         self._uploader = None
 
+        # Pi I2C sensors (read in a background thread, see _start_pi_sensors)
+        pc = cfg.get("pi_sensors") or {}
+        self.pi_cfg = pc
+        self.pi_enabled = bool(tank and pi_sensors and pc.get("enabled", True))
+        self.pi_interval = float(pc.get("interval_s", 5))
+        self._pi_lock = threading.Lock()
+        self._pi_latest = None          # last reading dict
+        self._pi_time = None            # time.monotonic() of that reading
+        self._pi_thread = None
+        self._pi_started = time.monotonic()
+        self._pi_stop = threading.Event()
+        self._last_tank_rx = None       # time.monotonic() of the last tank/data message
+        self._last_pi_env_cloud = None  # time.monotonic() of the last Pi-only hydro/env item
+        # emitter.cloud is called from the MQTT thread and the Pi thread
+        self._cloud_lock = threading.Lock()
+
         # Works with paho-mqtt 1.x (Raspberry Pi OS apt package) and 2.x (pip)
         client_id = cfg["mqtt"]["client_id"] + id_suffix
         try:
@@ -170,14 +400,17 @@ class Receiver:
     # ---------------- connection ----------------
     def start(self):
         """Connect and run the network loop in a background thread (for terrarium.main / tools)."""
+        self._start_pi_sensors()
         self.client.connect(self.host, self.port, keepalive=60)
         self.client.loop_start()
 
     def stop(self):
+        self._pi_stop.set()
         self.client.loop_stop()
         self.client.disconnect()
 
     def run_forever(self):
+        self._start_pi_sensors()
         self.client.connect(self.host, self.port, keepalive=60)
         print(f"Images    -> {self.img_dir}")
         print(f"Tank data -> {self.tank_csv}")
@@ -186,6 +419,8 @@ class Receiver:
             self.client.loop_forever()
         except KeyboardInterrupt:
             print("\nStopped")
+        finally:
+            self._pi_stop.set()
 
     def publish(self, topic, payload, retain=False):
         self.client.publish(topic, payload, qos=0, retain=retain)
@@ -197,6 +432,75 @@ class Receiver:
     def send_tank(self, cmd):
         """"cal <ppm>" | "temp <C>" | "reset" """
         self.publish(self.TOPIC_TANK_CMD, cmd)
+
+    # ---------------- Pi I2C sensors ----------------
+    def _start_pi_sensors(self):
+        if not self.pi_enabled or self._pi_thread is not None:
+            return
+        sensors = PiSensors(int(self.pi_cfg.get("i2c_bus", 1)))
+        if not sensors.enabled:
+            self._pi_thread = False                 # don't try again
+            return
+        print(f"Pi sensors -> every {self.pi_interval:g} s (merged into tank rows)")
+        self._pi_thread = threading.Thread(target=self._pi_loop, args=(sensors,),
+                                           name="pi-sensors", daemon=True)
+        self._pi_thread.start()
+
+    def _pi_loop(self, sensors):
+        self._pi_started = time.monotonic()         # grace period before the Pi-only fallback
+        first = True
+        while not self._pi_stop.is_set():
+            try:
+                r = sensors.read()
+                with self._pi_lock:
+                    self._pi_latest, self._pi_time = r, time.monotonic()
+                if first:
+                    print(f"[{now_str()}] [PI] First reading: " + self._pi_line(r))
+                    first = False
+                self._pi_only_fallback(r)
+            except Exception as e:                 # keep the thread alive
+                print(f"[{now_str()}] [PI] Sensor error: {e}")
+            self._pi_stop.wait(self.pi_interval)
+
+    def pi_weather(self):
+        """Latest Pi reading, or {} if there is none or it is older than 3 intervals."""
+        with self._pi_lock:
+            if self._pi_latest is None or time.monotonic() - self._pi_time > 3 * self.pi_interval:
+                return {}
+            return dict(self._pi_latest)
+
+    @staticmethod
+    def _pi_line(r):
+        return (f"Light {fmt(r.get('light_lux'), ' lux')} | Air {fmt(r.get('air_temp_c'), ' C')} | "
+                f"Hum {fmt(r.get('humidity_pct'), ' %')} | Press {fmt(r.get('pressure_hpa'), ' hPa')}")
+
+    def _pi_only_fallback(self, r):
+        """When the tank node has been quiet, still print/send the Pi weather on its own."""
+        quiet_after = max(3 * self.pi_interval, 30)
+        last = self._last_tank_rx if self._last_tank_rx is not None else self._pi_started
+        if time.monotonic() - last < quiet_after:
+            return                                  # tank rows carry the Pi values
+        if not any(r.get(k) is not None for k in PI_FIELDS):
+            return
+        every = self.cfg.get("cloud", {}).get("water_interval_s", 60)
+        now = time.monotonic()
+        if self._last_pi_env_cloud is not None and now - self._last_pi_env_cloud < every:
+            return
+        self._last_pi_env_cloud = now
+        print(f"[{now_str()}] [PI] (no tank data) " + self._pi_line(r))
+        if not self.emitter:
+            return
+        with self._cloud_lock:
+            self.emitter.cloud("env", {
+                "node": "tank",                             # same node as the merged rows
+                "air_temp_c": r["air_temp_c"],
+                "humidity": r["humidity_pct"],              # table column is `humidity`
+                "light_lux": r["light_lux"],
+                "rain": None,
+                "rain_level": None,
+                "rain_pct": None,
+                "pressure_hpa": r["pressure_hpa"],
+            })
 
     # ---------------- handlers ----------------
     def handle_image(self, data):
@@ -281,7 +585,8 @@ class Receiver:
         was_known, self.camera_online = self.camera_online is not None, online
         cap = self.cfg["capture"]
         if self.emitter:
-            self.emitter.cloud("status", {"node": "camera", "status": "online" if online else "offline"})
+            with self._cloud_lock:
+                self.emitter.cloud("status", {"node": "camera", "status": "online" if online else "offline"})
         if online and self.set_camera_interval:
             # Camera (re)booted with its 5 s default: use the Pi's period instead
             self.send_cam(f"interval:{int(cap['interval_s'] * 1000)}")
@@ -300,6 +605,16 @@ class Receiver:
         if not isinstance(d, dict):
             print(f"[{now_str()}] [TANK] Ignored non-object JSON: {data[:100]!r}")
             return
+        self._last_tank_rx = time.monotonic()
+
+        # Rain comes from the tank node; light/air/humidity/pressure from the Pi's I2C sensors.
+        # If the Pi has no value (sensor missing or Pi sensors off), fall back to whatever the
+        # tank node sent (older firmware still sends those fields).
+        weather = {k: d.get(k) for k in WEATHER_FIELDS}
+        pi = self.pi_weather()
+        for k in PI_FIELDS:
+            if pi.get(k) is not None:
+                weather[k] = pi[k]
 
         t1 = d.get("tank1", {}) or {}
         t2 = d.get("tank2", {}) or {}
@@ -313,7 +628,7 @@ class Receiver:
             "tank1_switch": t1.get("switch"),
             "tank2_level": t2.get("level"),
             "tank2_switch": t2.get("switch"),
-            **{k: d.get(k) for k in WEATHER_FIELDS},
+            **weather,
             "reason": d.get("reason"),
             "rssi": d.get("rssi"),
             "uptime_s": d.get("uptime_s"),
@@ -345,27 +660,28 @@ class Receiver:
         changed = str(row["reason"]).endswith("_change")
         if not changed and self._last_water_cloud is not None and now - self._last_water_cloud < every:
             return
-        sent = self.emitter.cloud("water", {
-            "node": "tank",
-            "tds_ppm": row["tds_ppm"],
-            "ec_us_cm": row["ec_us_cm"],
-            "tank1_level": row["tank1_level"],
-            "tank2_level": row["tank2_level"],
-            "reason": row["reason"],
-            "rssi": row["rssi"],
-            "uptime_s": row["uptime_s"],
-        })
-        if any(row[k] is not None for k in WEATHER_FIELDS):
-            sent = self.emitter.cloud("env", {
+        with self._cloud_lock:
+            sent = self.emitter.cloud("water", {
                 "node": "tank",
-                "air_temp_c": row["air_temp_c"],
-                "humidity": row["humidity_pct"],          # table column is `humidity`
-                "light_lux": row["light_lux"],
-                "rain": rain_number(row["rain"]),          # table column is a Number
-                "rain_level": row["rain"] if isinstance(row["rain"], str) else None,
-                "rain_pct": row["rain_pct"],
-                "pressure_hpa": row["pressure_hpa"],
-            }) or sent
+                "tds_ppm": row["tds_ppm"],
+                "ec_us_cm": row["ec_us_cm"],
+                "tank1_level": row["tank1_level"],
+                "tank2_level": row["tank2_level"],
+                "reason": row["reason"],
+                "rssi": row["rssi"],
+                "uptime_s": row["uptime_s"],
+            })
+            if any(row[k] is not None for k in WEATHER_FIELDS):
+                sent = self.emitter.cloud("env", {
+                    "node": "tank",
+                    "air_temp_c": row["air_temp_c"],
+                    "humidity": row["humidity_pct"],          # table column is `humidity`
+                    "light_lux": row["light_lux"],
+                    "rain": rain_number(row["rain"]),          # table column is a Number
+                    "rain_level": row["rain"] if isinstance(row["rain"], str) else None,
+                    "rain_pct": row["rain_pct"],
+                    "pressure_hpa": row["pressure_hpa"],
+                }) or sent
         if sent:
             self._last_water_cloud = now
 
@@ -376,7 +692,8 @@ class Receiver:
             return
         was_known, self.tank_online = self.tank_online is not None, online
         if self.emitter:
-            self.emitter.cloud("status", {"node": "tank", "status": "online" if online else "offline"})
+            with self._cloud_lock:
+                self.emitter.cloud("status", {"node": "tank", "status": "online" if online else "offline"})
         if self.emitter and not online:
             self.emitter.alert("warning", None, "Tank sensor node offline")
         elif self.emitter and was_known:
