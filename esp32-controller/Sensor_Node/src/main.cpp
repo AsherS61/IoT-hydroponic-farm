@@ -2,13 +2,16 @@
  * Tank Monitor - ESP32-S3-N16R8
  *   - 2 float switches (one per water tank)
  *   - 1 analog TDS/EC sensor (DFRobot Gravity style)
+ *   - Rain sensor (AO + DO)
  *   - Sends all data to a Raspberry Pi MQTT broker (Mosquitto) on the local network
  *   - Prints every payload it sends to the Serial Monitor
+ *   (BH1750 and AHT20+BMP280 are connected to the Raspberry Pi, not this board.)
  *
- * Wiring:
+ * Wiring (power all sensors from 3V3):
  *   Tank 1 float : wire 1 -> GPIO 4,  wire 2 -> GND
  *   Tank 2 float : wire 1 -> GPIO 5,  wire 2 -> GND
  *   TDS module   : VCC -> 3V3, GND -> GND, A -> GPIO 1
+ *   Rain module  : VCC -> 3V3, GND -> GND, AO -> GPIO 2, DO -> GPIO 6
  *
  * MQTT topics:
  *   tank/data    <- JSON with all readings (every PUBLISH_INTERVAL_MS, and right away when a float changes)
@@ -27,10 +30,10 @@
 #include <stdarg.h>
 
 // ======================= CONFIG - EDIT THIS =======================
-const char *WIFI_SSID     = "A";
-const char *WIFI_PASSWORD = "12345678";
+const char *WIFI_SSID     = "YOUR_WIFI_NAME";
+const char *WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 
-const char *MQTT_HOST     = "10.126.119.118";   // Raspberry Pi IP address
+const char *MQTT_HOST     = "192.168.1.100";   // Raspberry Pi IP address
 const uint16_t MQTT_PORT  = 1883;
 const char *MQTT_USER     = "";                // leave "" if broker has no login
 const char *MQTT_PASS     = "";
@@ -46,6 +49,13 @@ const unsigned long PUBLISH_INTERVAL_MS = 5000;  // send data every 5 s
 #define FLOAT1_PIN   4
 #define FLOAT2_PIN   5
 #define TDS_PIN      1        // ADC1 (works while WiFi is on; ADC2 pins do not)
+#define RAIN_AO      2        // ADC1
+#define RAIN_DO      6
+
+// ---------- Rain calibration ----------
+// Read "rain_mv" with the plate DRY, then WET, and put the numbers here.
+int RAIN_DRY_MV = 3200;
+int RAIN_WET_MV = 800;
 
 // ---------- Float settings ----------
 #define DEBOUNCE_MS  50
@@ -69,7 +79,7 @@ String       clientId;
 
 // ================= Logging to both USB ports =================
 void logf(const char *fmt, ...) {
-  char buf[512];
+  char buf[800];
   va_list args;
   va_start(args, fmt);
   vsnprintf(buf, sizeof(buf), fmt, args);
@@ -232,11 +242,21 @@ void publishData(const char *reason) {
   t2["level"]  = tank2.isWaterHigh() ? "HIGH" : "LOW";
   t2["switch"] = tank2.isClosed() ? "CLOSED" : "OPEN";
 
+  // --- Rain ---
+  long sum = 0;
+  for (int i = 0; i < 10; i++) { sum += analogReadMilliVolts(RAIN_AO); delay(2); }
+  int rainMv  = sum / 10;
+  int rainPct = constrain(map(rainMv, RAIN_DRY_MV, RAIN_WET_MV, 0, 100), 0, 100);
+  doc["rain_pct"] = rainPct;
+  doc["rain_mv"]  = rainMv;
+  doc["rain_do"]  = digitalRead(RAIN_DO) == LOW ? "WET" : "DRY";
+  doc["rain"]     = rainPct < 10 ? "DRY" : rainPct < 40 ? "LIGHT" : rainPct < 70 ? "RAIN" : "HEAVY";
+
   doc["reason"]   = reason;               // "interval" or "tank1_change" / "tank2_change"
   doc["rssi"]     = WiFi.RSSI();
   doc["uptime_s"] = millis() / 1000;
 
-  char payload[384];
+  char payload[640];
   size_t n = serializeJson(doc, payload, sizeof(payload));
 
   bool sent = mqtt.connected() && mqtt.publish(TOPIC_DATA, (const uint8_t *)payload, n, false);
@@ -264,10 +284,14 @@ void setup() {
   analogSetPinAttenuation(TDS_PIN, ADC_11db);
   for (int i = 0; i < SAMPLE_COUNT; i++) { samples[i] = analogReadMilliVolts(TDS_PIN); delay(10); }
 
+  // --- Rain sensor ---
+  analogSetPinAttenuation(RAIN_AO, ADC_11db);
+  pinMode(RAIN_DO, INPUT);
+
   clientId = "esp32-tank-" + String((uint32_t)ESP.getEfuseMac(), HEX);
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(mqttCallback);
-  mqtt.setBufferSize(512);
+  mqtt.setBufferSize(1024);
   mqtt.setSocketTimeout(3);
   mqtt.setKeepAlive(15);
 

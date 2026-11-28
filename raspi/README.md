@@ -20,7 +20,7 @@ terrarium/      pipeline package
   stage.py        thresholds -> stage, K-reading smoothing
   receiver.py     the one MQTT receiver for both boards (paho-mqtt 1.x/2.x):
                     esp32cam/image -> data/raw/ + data/latest.jpg + queue for the pipeline
-                    tank/data      -> data/tank_log.csv + tank_latest.json + logs, alerts on transitions
+                    tank/data      -> tank + weather: data/tank_log.csv + tank_latest.json + logs, alerts on transitions
   events.py       emit() -> logs/*.jsonl + MQTT, alerts
   dataset.py      labels/sessions/split helpers
   main.py         main loop (live or --image offline)
@@ -66,7 +66,8 @@ python -m terrarium.receiver                      # receiver only: save images +
 ## Training workflow (all commands from `raspi/`)
 1. **Calibrate** (once per camera position): photo with a ruler on the lid →
    `python -m tools.calibrate data/raw/<ruler>.jpg --ref-cm 10` → writes `config/rois.json`.
-   (`config/rois.json` currently holds placeholder values from `rois.example.json`.)
+   (`config/rois.json` currently holds the 6 plant holes (1, 2, 4, 5, 6, 7) of the lid, laid out from a phone photo
+   assuming the 54 x 39 cm lid fills the frame width (768 px -> 14.22 px/cm); holes 3 and 8 are wiring/pump. Re-calibrate once the camera is mounted.)
 2. **Tune HSV**: `python -m tools.tune_hsv data/raw/` → `s` saves to `config/tuned.yaml`.
 3. **Collect**: set `capture.interval_s: 60`, run `python -m terrarium.main`. Give every plant an ID,
    move plants between holes between sessions, vary lighting. Record each session in
@@ -85,7 +86,8 @@ python -m terrarium.receiver                      # receiver only: save images +
 | `logs/growth.jsonl`, `terrarium/camera/growth` | per hole, every cycle: area_cm2, coverage, yellow_ratio, stage |
 | `logs/events.jsonl` | stage changes and per-cycle timings |
 | `logs/alerts.jsonl`, `terrarium/alerts` | "Hole #N ready to harvest", camera offline, tank LOW, TDS out of range, tank node offline |
-| `logs/tank.jsonl`, `data/tank_log.csv` | every tank reading: tds_ppm, ec_us_cm, tank1/2 level, rssi, uptime |
+| `logs/tank.jsonl`, `data/tank_log.csv` | every tank + weather reading: tds_ppm, ec_us_cm, tank1/2 level, light_lux, air_temp_c, humidity_pct, pressure_hpa, rain*, rssi, uptime (older CSV with other columns → `tank_log_old_<time>.csv`) |
+| `logs/cloud.jsonl`, `hydro/water`, `hydro/env`, `hydro/vision`, `hydro/status` | DynamoDB items sent via the Mosquitto → AWS IoT bridge (see `cloud:` in config.yaml) |
 | `data/tank_latest.json` | last tank reading (atomic write, for dashboards) |
 | `data/raw/img_*.jpg`, `data/latest.jpg` | every camera image as received (latest = newest, atomic write) |
 | `data/annotated/<frame_id>.jpg` | ROIs, leaf contours and per-hole labels |

@@ -35,7 +35,8 @@ class Pipeline:
         for d in (self.raw_dir, self.ann_dir):
             d.mkdir(parents=True, exist_ok=True)
 
-    def process(self, img, frame_id: str, save_raw_jpeg: bytes | None = None, timings: dict | None = None) -> dict:
+    def process(self, img, frame_id: str, save_raw_jpeg: bytes | None = None, timings: dict | None = None,
+                image_key: str | None = None) -> dict:
         t0 = time.perf_counter()
         measures, mask = measure(img, self.cal, self.cfg["vision"])
         stages: dict[int, str] = {}
@@ -52,6 +53,14 @@ class Pipeline:
                     self.emitter.alert("info", m.hole, f"Hole #{m.hole} ready to harvest",
                                        frame_id=frame_id, area_cm2=m.area_cm2)
         proc_ms = (time.perf_counter() - t0) * 1000
+
+        # One DynamoDB item per frame (hydro/vision); per-hole columns hole<N>_*
+        item = {"frame_id": frame_id, "image_key": image_key}   # image_key: S3 object (None = not uploaded)
+        for m in measures:
+            item[f"hole{m.hole}_stage"] = stages[m.hole]
+            item[f"hole{m.hole}_area_cm2"] = round(m.area_cm2, 2)
+            item[f"hole{m.hole}_coverage"] = round(m.coverage, 4)
+        self.emitter.cloud("vision", item)
 
         if save_raw_jpeg is not None:
             (self.raw_dir / f"{frame_id}.jpg").write_bytes(save_raw_jpeg)
@@ -107,7 +116,8 @@ def run_live(cfg: dict, once: bool) -> None:
                 log.warning("could not decode frame %s (%d bytes)", frame_id, len(jpeg))
             else:
                 # Receiver already saved the raw JPEG to data/raw/
-                pipe.process(img, frame_id, timings={"jpeg_bytes": len(jpeg)})
+                pipe.process(img, frame_id, timings={"jpeg_bytes": len(jpeg)},
+                             image_key=rx.image_key(frame_id))
             if once:
                 break
     finally:
