@@ -12,6 +12,11 @@
  *   Tank 2 float : wire 1 -> GPIO 5,  wire 2 -> GND
  *   TDS module   : VCC -> 3V3, GND -> GND, A -> GPIO 1
  *   Rain module  : VCC -> 3V3, GND -> GND, AO -> GPIO 2, DO -> GPIO 6
+ *   Pump relay   : IN -> GPIO 7, VCC/GND per relay board (see README); pump moves Tank 2 -> Tank 1
+ *
+ * Refill pump (see pump_ctrl.h): starts when Tank 1 is LOW for 5 s and Tank 2 has water,
+ * stops when Tank 1 is HIGH or Tank 2 runs LOW. Runs over 2 min or >6 starts/hour LOCK it
+ * until "pump reset". Works without WiFi; the lock survives a reboot.
  *
  * MQTT topics:
  *   tank/data    <- JSON with all readings (every PUBLISH_INTERVAL_MS, and right away when a float changes)
@@ -28,6 +33,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <stdarg.h>
+#include "pump_ctrl.h"
 
 // ======================= CONFIG - EDIT THIS =======================
 const char *WIFI_SSID     = "YOUR_WIFI_NAME";
@@ -62,6 +68,18 @@ int RAIN_WET_MV = 800;
 // true  = switch CLOSED means water HIGH. Set per tank to match how each float is mounted.
 const bool TANK1_CLOSED_IS_HIGH = true;
 const bool TANK2_CLOSED_IS_HIGH = true;
+
+// ---------- Refill pump: Tank 2 (reserve) -> Tank 1 (main), through a relay ----------
+#define PUMP_RELAY_PIN    21
+const bool RELAY_ACTIVE_LOW = true;   // most relay boards: IN = LOW -> relay ON. Set false if yours is HIGH-trigger.
+PumpConfig pumpCfg = []{
+  PumpConfig c;
+  c.maxRunMs       = 120000;          // 2 min: stop + LOCK if Tank 1 is still not full
+  c.minOffMs       = 60000;           // 1 min pause between runs
+  c.lowConfirmMs   = 5000;            // Tank 1 must read LOW for 5 s (ripples)
+  c.maxRunsPerHour = 6;               // more starts than this in 1 h -> LOCK (leak / stuck float)
+  return c;
+}();
 
 // ---------- TDS settings ----------
 #define SAMPLE_COUNT 30
@@ -122,6 +140,53 @@ struct FloatSwitch {
 FloatSwitch tank1 = {"tank1", FLOAT1_PIN, TANK1_CLOSED_IS_HIGH};
 FloatSwitch tank2 = {"tank2", FLOAT2_PIN, TANK2_CLOSED_IS_HIGH};
 
+// ======================= Refill pump =======================
+PumpController pump(pumpCfg);
+
+void setRelay(bool on) {
+  digitalWrite(PUMP_RELAY_PIN, (on != RELAY_ACTIVE_LOW) ? HIGH : LOW);
+}
+
+void initRelayOff() {           // write the OFF level BEFORE making the pin an output
+  digitalWrite(PUMP_RELAY_PIN, RELAY_ACTIVE_LOW ? HIGH : LOW);
+  pinMode(PUMP_RELAY_PIN, OUTPUT);
+  setRelay(false);
+}
+
+void savePumpState() {          // lock + mode survive a reboot (e.g. brown-out from the pump)
+  prefs.putBool("pLock", pump.isLocked());
+  prefs.putUChar("pMode", (uint8_t)pump.getMode());
+  prefs.putString("pWhy", pump.getReason());
+}
+
+bool tank1Low() { return !tank1.isWaterHigh(); }
+bool tank2Low() { return !tank2.isWaterHigh(); }
+
+void logPump(const char *prefix) {
+  logf("%s pump %s | mode %s%s | reason %s | runs/1h %u\r\n", prefix,
+       pump.isOn() ? (pump.isManual() ? "ON (manual)" : "ON") : "OFF",
+       pump.getMode() == PumpController::AUTO ? "AUTO" : "OFF",
+       pump.isLocked() ? " | LOCKED" : "", pump.getReason(), pump.runsLastHour(millis()));
+}
+
+void handlePumpCommand(String args) {   // args after "pump"
+  args.trim();
+  const char *err = nullptr;
+  if (args.startsWith("on")) {
+    uint32_t s = args.substring(2).toInt();        // "pump on" = up to max run time
+    uint32_t maxS = pumpCfg.maxRunMs / 1000;
+    if (pump.cmdOn(millis(), s, tank1Low(), tank2Low(), &err))
+      logf(">> Pump ON (manual, max %lu s)\r\n", (unsigned long)((s == 0 || s > maxS) ? maxS : s));
+    else
+      logf(">> Pump not started: %s\r\n", err);
+  }
+  else if (args == "off")   { pump.cmdOff(millis()); logf(">> Pump OFF, auto disabled (send 'pump auto' to re-enable)\r\n"); }
+  else if (args == "auto")  { pump.cmdAuto();        logf(">> Pump AUTO\r\n"); }
+  else if (args == "reset") { pump.cmdReset();       logf(">> Pump lock cleared\r\n"); }
+  else if (args.length() == 0 || args == "status") { logPump(">>"); }
+  else logf(">> Pump commands: pump on [seconds] | pump off | pump auto | pump reset | pump\r\n");
+}
+
 // ======================= TDS =======================
 int medianOf(const int *arr, int n) {
   int tmp[SAMPLE_COUNT];
@@ -146,7 +211,10 @@ void handleCommand(String cmd) {
   cmd.trim();
   cmd.toLowerCase();
 
-  if (cmd.startsWith("cal")) {
+  if (cmd.startsWith("pump")) {
+    handlePumpCommand(cmd.substring(4));
+  }
+  else if (cmd.startsWith("cal")) {
     float target = cmd.substring(3).toFloat();
     if (target <= 0) { logf(">> Usage: cal 707\r\n"); return; }
     float oldK = kValue;
@@ -168,7 +236,7 @@ void handleCommand(String cmd) {
     logf(">> Calibration reset, kValue = 1.0 - saved\r\n");
   }
   else if (cmd.length()) {
-    logf(">> Commands: cal <ppm> | temp <C> | reset\r\n");
+    logf(">> Commands: cal <ppm> | temp <C> | reset | pump on [s] | pump off | pump auto | pump reset | pump\r\n");
   }
 }
 
@@ -252,11 +320,21 @@ void publishData(const char *reason) {
   doc["rain_do"]  = digitalRead(RAIN_DO) == LOW ? "WET" : "DRY";
   doc["rain"]     = rainPct < 10 ? "DRY" : rainPct < 40 ? "LIGHT" : rainPct < 70 ? "RAIN" : "HEAVY";
 
-  doc["reason"]   = reason;               // "interval" or "tank1_change" / "tank2_change"
+  // --- Refill pump ---
+  JsonObject pj = doc["pump"].to<JsonObject>();
+  pj["state"]   = pump.isOn() ? "ON" : "OFF";
+  pj["mode"]    = pump.getMode() == PumpController::AUTO ? "AUTO" : "OFF";
+  pj["locked"]  = pump.isLocked();
+  pj["manual"]  = pump.isManual();
+  pj["reason"]  = pump.getReason();      // auto_low | manual | full | source_empty | timeout | too_many_runs | ...
+  pj["run_s"]   = pump.isOn() ? pump.runSeconds(millis()) : pump.lastRunSeconds();
+  pj["runs_1h"] = pump.runsLastHour(millis());
+
+  doc["reason"]   = reason;               // interval | tank1_change | tank2_change | pump_on | pump_off
   doc["rssi"]     = WiFi.RSSI();
   doc["uptime_s"] = millis() / 1000;
 
-  char payload[640];
+  char payload[800];
   size_t n = serializeJson(doc, payload, sizeof(payload));
 
   bool sent = mqtt.connected() && mqtt.publish(TOPIC_DATA, (const uint8_t *)payload, n, false);
@@ -266,6 +344,7 @@ void publishData(const char *reason) {
 
 // ======================= Setup / Loop =======================
 void setup() {
+  initRelayOff();               // first thing: pump must be OFF while booting
   Serial.begin(115200);
   Serial0.begin(115200);
   unsigned long t0 = millis();
@@ -275,6 +354,11 @@ void setup() {
 
   prefs.begin("tankmon", false);
   kValue = prefs.getFloat("kValue", 1.0f);
+  pump.restore(prefs.getBool("pLock", false),
+               (PumpController::Mode)prefs.getUChar("pMode", PumpController::AUTO),
+               prefs.getString("pWhy", "boot").c_str());
+  logPump("Loaded:");
+  if (pump.isLocked()) logf("!! Pump is LOCKED (%s). Fix the cause, then send 'pump reset'.\r\n", pump.getReason());
   logf("Loaded kValue = %.3f\r\n", kValue);
 
   tank1.begin();
@@ -298,7 +382,8 @@ void setup() {
   connectWiFi();
   maintainMqtt();
 
-  logf("Commands: cal <ppm> | temp <C> | reset  (Serial or MQTT topic '%s')\r\n\r\n", TOPIC_CMD);
+  logf("Commands: cal <ppm> | temp <C> | reset | pump on [s] | pump off | pump auto | pump reset | pump\r\n");
+  logf("          (Serial or MQTT topic '%s')\r\n\r\n", TOPIC_CMD);
 }
 
 void loop() {
@@ -313,6 +398,15 @@ void loop() {
   // --- Floats: publish immediately on change ---
   if (tank1.update()) publishData("tank1_change");
   if (tank2.update()) publishData("tank2_change");
+
+  // --- Refill pump (runs locally, works without WiFi/Pi) ---
+  pump.update(millis(), tank1Low(), tank2Low());
+  setRelay(pump.isOn());
+  if (pump.takeChanged()) {
+    savePumpState();
+    logPump("[PUMP]");
+    publishData(pump.isOn() ? "pump_on" : "pump_off");
+  }
 
   // --- Periodic publish ---
   static unsigned long lastPub = 0;

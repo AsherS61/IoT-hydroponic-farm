@@ -47,6 +47,10 @@ cloud:
     env: hydro/env         # node, air_temp_c, humidity, light_lux, rain (0 DRY, 1 LIGHT, 2 RAIN, 3 HEAVY), rain_level, rain_pct, pressure_hpa
   s3_bucket: hydro-images-755601066892   # remove to stop image uploads
   s3_region: ap-southeast-1
+  dynamodb_table: hydro_readings     # partition key: topic (S), sort key: ts (S)
+  dynamodb_region: ap-southeast-1
+  topic_prefix: "hydro/"             # topic = hydro/water, hydro/env, hydro/status
+  ts_format: iso                     # iso -> 2026-11-28T08:58:00.123456Z ; epoch_ms -> 1764320280123
 
 tank:
   enabled: true            # receiver also subscribes to tank/* in terrarium.main
@@ -93,3 +97,19 @@ ai:
   model: ""
   api_key_env: AI_API_KEY
   timeout_s: 30
+
+db:
+  enabled: true
+  host: 127.0.0.1
+  port: 5432
+  dbname: farm
+  user: farm
+  password_env: FARM_DB_PASSWORD     # same value as in docker/.env
+  flush_interval_s: 5                # how often rows are written (dashboard delay)
+  cloud_sync: outbox                 # outbox = local DB -> DynamoDB with retry | mqtt = old IoT bridge path
+  sync_interval_s: 10
+
+maintenance:
+  images_keep_days: 2                # 5 s @ 800x600 = ~0.8 GB/day on the SD card
+  backup_prefix: "backups/"
+  db_container: farm-db

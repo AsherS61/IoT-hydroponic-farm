@@ -1,0 +1,598 @@
+{
+  "uid": "farm-history",
+  "title": "Farm - History",
+  "tags": [
+    "farm"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "refresh": "5m",
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "10s",
+      "30s",
+      "1m",
+      "5m",
+      "15m",
+      "1h"
+    ]
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Live",
+      "type": "link",
+      "url": "/d/farm-live",
+      "icon": "dashboard",
+      "keepTime": false
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Hourly averages - kept forever (pick any range: 7 d, 30 d, 1 y ...)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "TDS (min / average / max)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "farm-timescaledb"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "farm-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), min(tds_min) AS \"Min\", avg(tds_avg) AS \"Average\", max(tds_max) AS \"Max\" FROM tank_1h WHERE $__timeFilter(bucket) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ppm",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": 600000,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "interval": "1h"
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "EC (average)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "farm-timescaledb"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "farm-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), avg(ec_avg) AS \"EC\" FROM tank_1h WHERE $__timeFilter(bucket) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "µS/cm",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": 600000,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "interval": "1h"
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Air temperature (min / average / max)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "farm-timescaledb"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "farm-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), min(temp_min) AS \"Min\", avg(temp_avg) AS \"Average\", max(temp_max) AS \"Max\" FROM weather_1h WHERE $__timeFilter(bucket) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": 600000,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "interval": "1h"
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Humidity and pressure",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "farm-timescaledb"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "farm-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), avg(humidity_avg) AS \"Humidity\", avg(pressure_avg) AS \"Pressure\" FROM weather_1h WHERE $__timeFilter(bucket) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": 600000,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pressure"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "pressurehpa"
+              }
+            ]
+          }
+        ]
+      },
+      "interval": "1h"
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Light (average / peak)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "farm-timescaledb"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "farm-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), avg(light_avg) AS \"Average\", max(light_max) AS \"Peak\" FROM weather_1h WHERE $__timeFilter(bucket) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "lux",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": 600000,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "interval": "1h"
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Tank level (% of time HIGH)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "farm-timescaledb"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "farm-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), avg(tank1_high_pct) AS \"Tank 1\", avg(tank2_high_pct) AS \"Tank 2\" FROM tank_1h WHERE $__timeFilter(bucket) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": 600000,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "interval": "1h",
+      "description": "100 % = full the whole time, 0 % = LOW the whole time."
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Rain (peak per period)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "farm-timescaledb"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "farm-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), max(rain_pct_max) AS \"Rain\" FROM tank_1h WHERE $__timeFilter(bucket) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": 600000,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "interval": "1h"
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Tank node WiFi signal",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "farm-timescaledb"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "farm-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), avg(rssi_avg) AS \"RSSI\" FROM tank_1h WHERE $__timeFilter(bucket) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dBm",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": 600000,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "interval": "1h"
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Refill pump (minutes ON, starts)",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "farm-timescaledb"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "farm-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(bucket, $__interval), sum(pump_min) AS \"Minutes ON\", sum(starts) AS \"Starts\" FROM pump_1h WHERE $__timeFilter(bucket) GROUP BY 1 ORDER BY 1"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "m",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": 600000,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Starts"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              }
+            ]
+          }
+        ]
+      },
+      "interval": "1h",
+      "description": "A sudden rise in starts or minutes can mean a leak in Tank 1 or a float problem."
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Daily summary",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "farm-timescaledb"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "farm-timescaledb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT time_bucket('1 day', t.bucket, 'Asia/Bangkok') AS \"Day\", round(avg(t.tds_avg)::numeric, 0) AS \"TDS avg\", round(min(t.tds_min)::numeric, 0) AS \"TDS min\", round(max(t.tds_max)::numeric, 0) AS \"TDS max\", round(avg(t.tank1_high_pct)::numeric, 0) AS \"Tank 1 HIGH %\", round(avg(t.tank2_high_pct)::numeric, 0) AS \"Tank 2 HIGH %\", round(max(t.rain_pct_max)::numeric, 0) AS \"Rain max %\", round(avg(w.temp_avg)::numeric, 1) AS \"Temp avg\", round(max(w.temp_max)::numeric, 1) AS \"Temp max\", round(avg(w.humidity_avg)::numeric, 0) AS \"Humidity avg\", round(sum(p.pump_min)::numeric, 0) AS \"Pump min\", sum(p.starts) AS \"Pump starts\" FROM tank_1h t LEFT JOIN weather_1h w ON w.bucket = t.bucket LEFT JOIN pump_1h p ON p.bucket = t.bucket WHERE $__timeFilter(t.bucket) GROUP BY 1 ORDER BY 1 DESC"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ]
+}
