@@ -18,3 +18,6 @@ raspi/data/tank_log.csv
 raspi/data/tank_latest.json*
 raspi/data/latest.jpg*
 !raspi/logs/.gitkeep
+
+#claude
+.omc/
