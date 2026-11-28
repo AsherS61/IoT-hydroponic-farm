@@ -29,23 +29,25 @@ cloud:
   # DynamoDB items on hydro/*. The Mosquitto bridge on the Pi (/etc/mosquitto/conf.d, AWS IoT Core,
   # "topic hydro/<x> out 1") forwards them; an IoT Rule  SELECT * FROM 'hydro/+'  writes them to the
   # table (partition key `topic`, sort key `ts` = "2026-11-26T20:25:50.264", Bangkok time).
-  # Images: raw JPEG on hydro/image/<frame_id> (not matched by 'hydro/+'). Needs the bridge line
-  # "topic hydro/image/# out 1" and an IoT Rule  SELECT * FROM 'hydro/image/+'  with an S3 action,
-  # key images/${topic(3)}.jpg  (must match image_key below).
+  # Images: uploaded straight to S3 with boto3 (not MQTT) as s3://<s3_bucket>/<image_key>;
+  # the hydro/vision item stores that key. Credentials: `aws configure` as the user that runs
+  # the code (IAM user with s3:PutObject on arn:aws:s3:::<s3_bucket>/vision/*).
   # Every item: {topic, ts, device, node, ...fields}. Also logged to logs/cloud.jsonl.
   enabled: true
   device: hydro-pi
-  image_key: "vision/{frame_id}.jpg"   # S3 key put in the hydro/vision item; same as the S3 rule's key
-  image_max_kb: 2048        # AWS IoT max message is 128 KB; bigger frames stay local only
-  image_interval_s: 60     # at most one image per minute to S3 (camera period is capture.interval_s)
+  image_key: "vision/{frame_id}.jpg"   # S3 object key; also stored as image_key in the hydro/vision item
+  image_max_kb: 2048       # frames bigger than this stay local only (S3 itself has no small limit)
+  image_interval_s: 30     # safety cap on S3 uploads; keep below capture.interval_s or frames that
+                           # arrive a little early get skipped
   water_interval_s: 60     # tank + weather reading to the cloud at most this often (+ every float change); local CSV keeps all
   topics:
     water: hydro/water     # node, tds_ppm, ec_us_cm, tank1_level, tank2_level, reason, rssi, uptime_s
     vision: hydro/vision   # one item per frame: frame_id, image_key (S3, if uploaded), hole<N>_stage, hole<N>_area_cm2, hole<N>_coverage
     status: hydro/status   # node (camera|tank), status (online|offline)
     env: hydro/env         # node, air_temp_c, humidity, light_lux, rain (0 DRY, 1 LIGHT, 2 RAIN, 3 HEAVY), rain_level, rain_pct, pressure_hpa
-  s3_bucket: hydro-images-755601066892
+  s3_bucket: hydro-images-755601066892   # remove to stop image uploads
   s3_region: ap-southeast-1
+
 tank:
   enabled: true            # receiver also subscribes to tank/* in terrarium.main
   # Alert when TDS leaves this band (lettuce ~560-840 ppm; adjust for your crop / nutrient mix)
@@ -53,8 +55,7 @@ tank:
   tds_max_ppm: 1000
 
 capture:
-  interval_s: 900          # camera auto-capture period, sent as "interval:<ms>" whenever it comes online
-                           # (15 min in production; use 60 during data collection)
+  interval_s: 60           # camera auto-capture period, sent as "interval:<ms>" whenever it comes online
   timeout_s: 10            # --once / bench: wait this long for a frame; live alert after 2*interval_s + timeout_s
   flash: false             # GPIO4 flash LED on/off (set when the camera comes online); glare on wet leaves
 

@@ -6,10 +6,10 @@ After=network-online.target mosquitto.service
 Wants=network-online.target
 
 [Service]
-User=pi
-WorkingDirectory=/home/pi/IoT-hydroponic-farm/raspi
+User=ttb
+WorkingDirectory=/home/ttb/IoT-hydroponic-farm/raspi
 EnvironmentFile=/etc/terrarium.env
-ExecStart=/home/pi/IoT-hydroponic-farm/raspi/.venv/bin/python -m terrarium.main
+ExecStart=/home/ttb/IoT-hydroponic-farm/raspi/.venv/bin/python -m terrarium.main
 Restart=on-failure
 RestartSec=10
 

@@ -557,7 +557,7 @@ class Receiver:
             import boto3
             self._s3 = boto3.client("s3", region_name=c.get("s3_region", "ap-southeast-1"))
         except Exception as e:
-            print(f"[{now_str()}] [CAM] S3 disabled ({e}); install python3-boto3 and run aws configure")
+            print(f"[{now_str()}] [CAM] S3 disabled ({e}); run: .venv/bin/pip install boto3, then aws configure")
             self._uploader = False
             return False
         self._uploader = threading.Thread(target=self._upload_loop, name="s3-upload", daemon=True)
