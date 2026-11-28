@@ -1,0 +1,20 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "WriteReadingsToDynamoDB",
+      "Effect": "Allow",
+      "Action": ["dynamodb:BatchWriteItem", "dynamodb:PutItem"],
+      "Resource": "arn:aws:dynamodb:ap-southeast-1:YOUR_ACCOUNT_ID:table/hydro_readings"
+    },
+    {
+      "Sid": "CameraImagesAndDbBackups",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
+      "Resource": [
+        "arn:aws:s3:::YOUR_BUCKET/vision/*",
+        "arn:aws:s3:::YOUR_BUCKET/backups/*"
+      ]
+    }
+  ]
+}

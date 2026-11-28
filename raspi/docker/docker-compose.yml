@@ -1,0 +1,92 @@
+# IoT hydroponic farm - local database + dashboard (Raspberry Pi 5, SD card)
+#
+#   db      TimescaleDB (PostgreSQL 17)  -> localhost:5432   (receiver.py writes here)
+#   grafana Grafana dashboard            -> http://<pi>:3000
+#   camimg  tiny web server for data/latest.jpg -> http://<pi>:8081/latest.jpg (Grafana camera panel)
+#
+# Start:   cd ~/IoT-hydroponic-farm/raspi/docker && docker compose up -d
+# Logs:    docker compose logs -f db
+# Stop:    docker compose down          (data is kept in the named volumes)
+
+x-logging: &small-logs            # cap container logs (protect the SD card)
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    image: timescale/timescaledb:latest-pg17
+    container_name: farm-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: farm
+      POSTGRES_USER: farm
+      POSTGRES_PASSWORD: ${FARM_DB_PASSWORD:?set FARM_DB_PASSWORD in docker/.env}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?set GRAFANA_DB_PASSWORD in docker/.env}
+      TIMESCALEDB_TELEMETRY: "off"
+      TS_TUNE_MEMORY: 1GB            # keep the auto-tuner modest on a shared Pi
+      TS_TUNE_NUM_CPUS: "2"
+    # SD-card friendly settings: fewer, bigger writes; a crash loses at most ~1 s of data
+    command: >
+      postgres
+      -c synchronous_commit=off
+      -c wal_compression=on
+      -c wal_buffers=16MB
+      -c checkpoint_timeout=30min
+      -c max_wal_size=256MB
+      -c min_wal_size=64MB
+      -c wal_writer_delay=1000ms
+      -c log_min_messages=warning
+      -c log_checkpoints=off
+      -c timescaledb.telemetry_level=off
+    ports:
+      - "127.0.0.1:5432:5432"        # only reachable from the Pi itself
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro   # runs once, on first start
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U farm -d farm"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *small-logs
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    container_name: farm-grafana
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in docker/.env}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD}
+      GF_PANELS_DISABLE_SANITIZE_HTML: "true"     # camera <img> panel
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 5s
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/farm.json
+      GF_LOG_LEVEL: warn
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+    logging: *small-logs
+
+  camimg:
+    image: nginx:alpine
+    container_name: farm-camimg
+    restart: unless-stopped
+    ports:
+      - "8081:80"
+    volumes:
+      - ../data:/data:ro                     # raspi/data (latest.jpg lives here)
+      - ./nginx/camimg.conf:/etc/nginx/conf.d/default.conf:ro
+    logging: *small-logs
+
+volumes:
+  pgdata:
+  grafana:
