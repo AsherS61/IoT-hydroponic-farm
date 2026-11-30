@@ -7,6 +7,8 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .notify import DiscordNotifier
+
 log = logging.getLogger("terrarium.events")
 BKK = timezone(timedelta(hours=7))
 
@@ -31,7 +33,7 @@ class Emitter:
     (partition key `topic`, sort key `ts`).
     """
 
-    def __init__(self, cfg: dict, log_dir: Path, publish=None):
+    def __init__(self, cfg: dict, log_dir: Path, publish=None, remote_notify: bool | None = None):
         self.topics = cfg["topics"]
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -42,6 +44,11 @@ class Emitter:
         self.cloud_device = c.get("device")
         self._cloud_publish = publish                 # independent of publish_results
         self._cloud_last: dict[str, datetime] = {}    # topic -> last ts, keeps (topic, ts) unique
+        # Discord (notify.discord in config.yaml). Default: only live runs (they pass `publish`),
+        # so offline --image runs over old photos never post to the channel.
+        if remote_notify is None:
+            remote_notify = publish is not None
+        self.notifier = DiscordNotifier.from_config(cfg) if remote_notify else None
 
     def emit(self, kind: str, payload: dict) -> None:
         """kind is a key of cfg['topics'] (growth, ai, alerts) or a log-only name (events, tank)."""
@@ -82,11 +89,15 @@ class Emitter:
             log.warning("cloud publish %s failed: %s", topic, e)
             return False
 
-    def alert(self, level: str, hole: int | None, message: str, **extra) -> None:
+    def alert(self, level: str, hole: int | None, message: str, image: str | Path | None = None,
+              **extra) -> None:
+        """level: info | warning | critical. image: optional file attached to the Discord post."""
         notify(f"[{level.upper()}] {message}")
+        if self.notifier:
+            self.notifier.send(level, message, hole=hole, image=image)
         self.emit("alerts", {"level": level, "hole": hole, "message": message, **extra})
 
 
 def notify(message: str) -> None:
-    """Pluggable notification channel. Console for now; Telegram/LINE bot later."""
+    """Console line for every alert (Discord is sent by Emitter.alert, see notify.py)."""
     log.warning(message)
