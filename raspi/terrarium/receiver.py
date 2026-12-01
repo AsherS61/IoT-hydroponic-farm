@@ -40,7 +40,10 @@ Topics, broker and paths come from config/config.yaml (--host/--port override th
 Optional config block (defaults shown, it can be left out):
     pi_sensors:
       enabled: true
-      i2c_bus: 1
+      i2c_bus: 1          # bus for every sensor not listed below
+      bh1750_bus: 3       # optional: give a sensor its own bus (3 = i2c-gpio on pins 16/18)
+      aht20_bus: 1
+      bmp280_bus: 1       # same board as the AHT20 -> same bus
       interval_s: 5
 
 Usage (from raspi/):
@@ -256,32 +259,42 @@ class BMP280:
 
 
 class PiSensors:
-    """Owns the I2C bus. A sensor that fails is dropped and retried on the next read,
-    so it can be plugged in (or come back) without restarting."""
+    """Owns the I2C bus(es). Each sensor can be on its own bus, so a sensor that locks up its
+    bus does not take the others down. A sensor that fails is dropped and retried on the next
+    read, so it can be plugged in (or come back) without restarting.
 
-    def __init__(self, bus_no=1):
-        self.bus = None
+    buses: {"BH1750": 3, "AHT20": 1, "BMP280": 1}  (bus number per sensor)"""
+
+    def __init__(self, buses):
+        if isinstance(buses, int):                   # old call style: one bus for all
+            buses = {"BH1750": buses, "AHT20": buses, "BMP280": buses}
+        self.bus_of = dict(buses)
+        self.buses = {}                              # bus number -> SMBus
         self.light = self.aht = self.bmp = None
         if SMBus is None:
-            print(f"[{now_str()}] [PI] smbus2 not installed -> Pi sensors off (sudo apt install python3-smbus2)")
+            print(f"[{now_str()}] [PI] smbus2 not installed -> Pi sensors off (.venv/bin/pip install smbus2)")
             return
-        try:
-            self.bus = SMBus(bus_no)
-        except OSError as e:
-            print(f"[{now_str()}] [PI] Cannot open I2C bus {bus_no} ({e}) -> enable I2C with raspi-config")
-            return
-        self._init_missing(report=True)
+        for no in sorted(set(self.bus_of.values())):
+            try:
+                self.buses[no] = SMBus(no)
+            except OSError as e:
+                print(f"[{now_str()}] [PI] Cannot open I2C bus {no} ({e}) -> sensors on it are off "
+                      f"(bus 1: raspi-config I2C; bus 3: i2c-gpio overlay in config.txt)")
+        if self.buses:
+            print(f"[{now_str()}] [PI] I2C: " + ", ".join(f"{n} on bus {b}" for n, b in self.bus_of.items()))
+            self._init_missing(report=True)
 
     @property
     def enabled(self):
-        return self.bus is not None
+        return bool(self.buses)
 
     def _init_missing(self, report=False):
         for name, attr, cls in (("BH1750", "light", BH1750), ("AHT20", "aht", AHT20),
                                 ("BMP280", "bmp", BMP280)):
-            if getattr(self, attr) is None:
+            bus = self.buses.get(self.bus_of.get(name))
+            if bus is not None and getattr(self, attr) is None:
                 try:
-                    setattr(self, attr, cls(self.bus))
+                    setattr(self, attr, cls(bus))
                     print(f"[{now_str()}] [PI] {name}: OK")
                 except OSError as e:
                     if report:
@@ -483,7 +496,10 @@ class Receiver:
     def _start_pi_sensors(self):
         if not self.pi_enabled or self._pi_thread is not None:
             return
-        sensors = PiSensors(int(self.pi_cfg.get("i2c_bus", 1)))
+        default = int(self.pi_cfg.get("i2c_bus", 1))
+        sensors = PiSensors({"BH1750": int(self.pi_cfg.get("bh1750_bus", default)),
+                             "AHT20": int(self.pi_cfg.get("aht20_bus", default)),
+                             "BMP280": int(self.pi_cfg.get("bmp280_bus", default))})
         if not sensors.enabled:
             self._pi_thread = False                 # don't try again
             return
