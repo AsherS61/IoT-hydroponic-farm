@@ -136,12 +136,13 @@ live += [
          desc="Seconds since the last tank reading. Red = ESP32-S3 offline or not sending."),
 ]
 camera = {
-    "id": nid(), "type": "text", "title": "Camera (latest frame)",
+    "id": nid(), "type": "text", "title": "Camera (latest frame + Gemini caption)",
     "gridPos": {"x": 20, "y": y, "w": 4, "h": 8},
     "options": {"mode": "html", "content":
-                '<img src="http://${pi_host}:8081/latest.jpg?t=${__to}" '
-                'style="width:100%;height:100%;object-fit:contain" alt="no image yet">'},
-    "description": "Served by the camimg container. Set the pi_host variable at the top of the dashboard.",
+                '<iframe src="http://${pi_host}:8081/view.html" '
+                'style="width:100%;height:100%;border:0" title="camera"></iframe>'},
+    "description": "Served by the camimg container (nginx/view.html, refreshes every 10 s). "
+                   "Caption from Gemini (config ai block). Set the pi_host variable at the top of the dashboard.",
 }
 live.append(camera)
 y += 4

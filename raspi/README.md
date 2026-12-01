@@ -23,6 +23,7 @@ terrarium/      pipeline package
                     tank/data      -> tank + weather: data/tank_log.csv + tank_latest.json + logs, alerts on transitions
   events.py       emit() -> logs/*.jsonl + MQTT, alerts
   notify.py       alerts -> Discord webhook (background thread, retry, dedupe)
+  caption.py      Gemini caption per camera frame -> data/caption.json (Grafana camera panel) + terrarium/camera/ai
   dataset.py      labels/sessions/split helpers
   main.py         main loop (live or --image offline)
 tools/          predict, calibrate, tune_hsv, label, fit_thresholds, evaluate, bench_mqtt, notify_test
@@ -57,6 +58,18 @@ Every alert (tank LOW, TDS out of range, pump ON/OFF/LOCKED, camera or tank node
 Keep the URL secret (anyone with it can post) and never commit it. Without it nothing changes.
 Settings (`min_level`, `attach_image`, `dedupe_s`) are under `notify.discord` in `config.yaml`.
 Offline runs (`--image`, `tools.predict`) never post. This is separate from Grafana.
+
+### Gemini image captions (optional)
+Each processed camera frame (at most once per `ai.interval_s`, default 60 s) is sent to Gemini with
+the measured stages; the short caption appears under the image in the Grafana camera panel.
+1. Free API key: https://aistudio.google.com/apikey
+2. Live run: `export GEMINI_API_KEY='...'` then `python -m terrarium.main`.
+   Service: add `GEMINI_API_KEY=...` to `/etc/terrarium.env` and `sudo systemctl restart terrarium`.
+3. Dashboard: `cd docker && docker compose up -d` (recreates camimg with `nginx/view.html`).
+   Check `http://<pi>:8081/view.html` and `http://<pi>:8081/caption.json`.
+
+Without the key nothing changes (one warning at start). Model/interval/prompt: `ai` block in `config.yaml`.
+Free-tier limits are per day; if captions stop with HTTP 429, raise `ai.interval_s`.
 
 ## Quick test (no hardware)
 ```sh

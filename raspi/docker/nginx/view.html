@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- Grafana camera panel (iframe): latest frame + Gemini caption. Served by the camimg container. -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #181b1f; color: #d8d9da;   /* Grafana dark panel */
+               font: 13px/1.35 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+  #cap { padding: 6px 4px 2px; }
+  #meta { padding: 0 4px 4px; font-size: 11px; color: #8e8e8e; }
+  .stale { opacity: .6; }
+</style>
+</head>
+<body>
+<img id="img" alt="no image yet">
+<div id="cap">Waiting for the first caption...</div>
+<div id="meta"></div>
+<script>
+const img = document.getElementById("img"), cap = document.getElementById("cap"), meta = document.getElementById("meta");
+async function refresh() {
+  img.src = "latest.jpg?t=" + Date.now();
+  try {
+    const r = await fetch("caption.json?t=" + Date.now(), {cache: "no-store"});
+    if (!r.ok) return;
+    const c = await r.json();
+    const age = (Date.now() - new Date(c.time)) / 1000;
+    cap.textContent = c.caption;
+    cap.className = age > 600 ? "stale" : "";
+    meta.textContent = "Gemini · " + new Date(c.time).toLocaleTimeString() + (age > 600 ? " (old)" : "");
+  } catch (e) { /* no caption yet */ }
+}
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>

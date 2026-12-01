@@ -15,6 +15,7 @@ from pathlib import Path
 import cv2
 
 from . import config as C
+from .caption import Captioner
 from .events import Emitter
 from .stage import READY, StageSmoother, classify
 from .vision import Calibration, LidView, annotate, decode_jpeg, measure
@@ -107,6 +108,7 @@ def run_live(cfg: dict, once: bool) -> None:
     pipe = Pipeline(cfg, Emitter(cfg, C.path(cfg, "logs"), publish=rx.publish))
     rx.emitter = pipe.emitter
     pipe.send_cloud = rx.send_cloud              # hydro/vision follows db.cloud_sync like water/env/status
+    captioner = Captioner.from_config(cfg, pipe.emitter)   # Gemini caption (ai block), None = off
     rx.start()                                   # one connection: camera + tank
     cap = cfg["capture"]
     # Alert if no image arrives for this long (camera online but silent, or offline)
@@ -128,8 +130,10 @@ def run_live(cfg: dict, once: bool) -> None:
                 log.warning("could not decode frame %s (%d bytes)", frame_id, len(jpeg))
             else:
                 # Receiver already saved the raw JPEG to data/raw/
-                pipe.process(img, frame_id, timings={"jpeg_bytes": len(jpeg)},
-                             image_key=rx.image_key(frame_id))
+                res = pipe.process(img, frame_id, timings={"jpeg_bytes": len(jpeg)},
+                                   image_key=rx.image_key(frame_id))
+                if captioner and res:
+                    captioner.submit(frame_id, jpeg, res["stages"], res["measures"])
             if once:
                 break
     finally:
