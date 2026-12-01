@@ -47,6 +47,7 @@ class Pipeline:
             return None
         measures, mask = measure(view, self.cal, self.cfg["vision"])
         stages: dict[int, str] = {}
+        harvest = []                       # holes that just became ready (alert after the image is saved)
         for m in measures:
             raw = classify(m.area_cm2, self.thresholds)
             smoothed, prev = self.smoother.update(m.hole, raw)
@@ -57,8 +58,7 @@ class Pipeline:
                 self.emitter.emit("events", {"type": "stage_change", "frame_id": frame_id,
                                              "hole": m.hole, "from": prev, "to": smoothed})
                 if smoothed == READY:
-                    self.emitter.alert("info", m.hole, f"Hole #{m.hole} ready to harvest",
-                                       frame_id=frame_id, area_cm2=m.area_cm2)
+                    harvest.append(m)
         proc_ms = (time.perf_counter() - t0) * 1000
 
         # One DynamoDB item per frame (hydro/vision); per-hole columns hole<N>_*
@@ -71,7 +71,11 @@ class Pipeline:
 
         if save_raw_jpeg is not None:
             (self.raw_dir / f"{frame_id}.jpg").write_bytes(save_raw_jpeg)
-        cv2.imwrite(str(self.ann_dir / f"{frame_id}.jpg"), annotate(view, mask, self.cal, measures, stages, self.cfg["vision"]))
+        ann_path = self.ann_dir / f"{frame_id}.jpg"
+        cv2.imwrite(str(ann_path), annotate(view, mask, self.cal, measures, stages, self.cfg["vision"]))
+        for m in harvest:                  # the Discord post carries the annotated frame
+            self.emitter.alert("info", m.hole, f"Hole #{m.hole} ready to harvest", image=ann_path,
+                               frame_id=frame_id, area_cm2=m.area_cm2)
 
         timings = {**(timings or {}), "process_ms": round(proc_ms, 1)}
         self.emitter.emit("events", {"type": "cycle", "frame_id": frame_id, "lid": self.lid.source, **timings})

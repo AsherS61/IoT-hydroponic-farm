@@ -1,5 +1,8 @@
 # sudo cp deploy/terrarium.service /etc/systemd/system/ && sudo systemctl enable --now terrarium
-# Put MQTT_PASSWORD=... in /etc/terrarium.env (chmod 600)
+# Secrets go in /etc/terrarium.env (chmod 600), one per line, e.g.
+#   FARM_DB_PASSWORD=...
+#   DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...   (Discord alerts, see README)
+#   MQTT_PASSWORD=...   (only if broker auth is on)
 [Unit]
 Description=Smart terrarium vision pipeline
 After=network-online.target mosquitto.service

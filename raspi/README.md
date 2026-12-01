@@ -22,9 +22,10 @@ terrarium/      pipeline package
                     esp32cam/image -> data/raw/ + data/latest.jpg + queue for the pipeline
                     tank/data      -> tank + weather: data/tank_log.csv + tank_latest.json + logs, alerts on transitions
   events.py       emit() -> logs/*.jsonl + MQTT, alerts
+  notify.py       alerts -> Discord webhook (background thread, retry, dedupe)
   dataset.py      labels/sessions/split helpers
   main.py         main loop (live or --image offline)
-tools/          predict, calibrate, tune_hsv, label, fit_thresholds, evaluate, bench_mqtt
+tools/          predict, calibrate, tune_hsv, label, fit_thresholds, evaluate, bench_mqtt, notify_test
 config/         config.yaml (defaults), tuned.yaml (written by tools), rois.json (calibration)
 deploy/         mosquitto.conf, terrarium.service
 data/           raw/ annotated/ (git-ignored), labels.csv, sessions.csv, split.json
@@ -38,11 +39,24 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt      # on a laptop use opencv-python instead of -headless for the GUI tools
 export MQTT_PASSWORD=...             # only if you enable broker auth; never commit it
 ```
+
 Broker: `sudo apt install mosquitto mosquitto-clients`, copy `deploy/mosquitto.conf` to
 `/etc/mosquitto/conf.d/terrarium.conf`, then `sudo systemctl restart mosquitto`. It allows anonymous
 LAN clients to match the firmware default; the file explains how to turn on a login.
 Quick check: `mosquitto_sub -t "esp32cam/status" -v` and `mosquitto_pub -t esp32cam/cmd -m capture`;
 tank node: `mosquitto_sub -t "tank/#" -v` and `mosquitto_pub -t tank/cmd -m "cal 707"`.
+
+### Discord alerts (optional)
+Every alert (tank LOW, TDS out of range, pump ON/OFF/LOCKED, camera or tank node offline,
+"Hole #N ready to harvest" with the annotated photo) is also posted to a Discord channel.
+1. Discord: channel settings → **Integrations → Webhooks → New Webhook → Copy Webhook URL**.
+2. Test it: `export DISCORD_WEBHOOK_URL='https://discord.com/api/webhooks/...'` then `python -m tools.notify_test`.
+3. For the systemd service, add the same `DISCORD_WEBHOOK_URL=...` line to `/etc/terrarium.env`
+   and `sudo systemctl restart terrarium`.
+
+Keep the URL secret (anyone with it can post) and never commit it. Without it nothing changes.
+Settings (`min_level`, `attach_image`, `dedupe_s`) are under `notify.discord` in `config.yaml`.
+Offline runs (`--image`, `tools.predict`) never post. This is separate from Grafana.
 
 ## Quick test (no hardware)
 ```sh
@@ -87,7 +101,7 @@ python -m terrarium.receiver                      # receiver only: save images +
 |---|---|
 | `logs/growth.jsonl`, `terrarium/camera/growth` | per hole, every cycle: area_cm2, coverage, yellow_ratio, stage |
 | `logs/events.jsonl` | stage changes and per-cycle timings |
-| `logs/alerts.jsonl`, `terrarium/alerts` | "Hole #N ready to harvest", camera offline, tank LOW, TDS out of range, tank node offline |
+| `logs/alerts.jsonl`, `terrarium/alerts`, Discord | "Hole #N ready to harvest" (+ photo on Discord), camera offline, tank LOW, TDS out of range, pump ON/OFF/LOCKED, tank node offline |
 | `logs/tank.jsonl`, `data/tank_log.csv` | every tank + weather reading: tds_ppm, ec_us_cm, tank1/2 level, light_lux, air_temp_c, humidity_pct, pressure_hpa, rain*, rssi, uptime (older CSV with other columns → `tank_log_old_<time>.csv`) |
 | `logs/cloud.jsonl`, `hydro/water`, `hydro/env`, `hydro/vision`, `hydro/status` | DynamoDB items sent via the Mosquitto → AWS IoT bridge (see `cloud:` in config.yaml) |
 | `data/tank_latest.json` | last tank reading (atomic write, for dashboards) |

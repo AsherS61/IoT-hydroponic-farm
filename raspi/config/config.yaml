@@ -107,8 +107,17 @@ stage:
   thresholds_cm2: [5.0, 200.0]
   smoothing_k: 3           # a stage changes only after K consecutive agreeing readings
 
+notify:
+  discord:                 # every alert (tank LOW, TDS, pump, camera/node offline, harvest) -> a Discord channel
+    enabled: true          # still off until the webhook URL below is set on the Pi
+    webhook_env: DISCORD_WEBHOOK_URL   # put DISCORD_WEBHOOK_URL=... in /etc/terrarium.env, never commit it
+    min_level: info        # info = everything | warning = only problems (no pump ON/OFF, back-online ...)
+    attach_image: true     # "ready to harvest" posts include the annotated frame
+    dedupe_s: 120          # the same message again within this many seconds is not re-sent
+    username: Hydroponic Farm
+
 ai:
-  enabled: false           # AI service (rubric 7.2) - not wired up yet
+  enabled: false          # AI service (rubric 7.2) - not wired up yet
   provider: none
   model: ""
   api_key_env: AI_API_KEY
