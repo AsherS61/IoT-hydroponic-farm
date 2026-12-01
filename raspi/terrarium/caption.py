@@ -52,7 +52,7 @@ class Captioner:
     def __init__(self, cfg: dict, emitter, key: str):
         a = cfg["ai"]
         self.key = key
-        self.model = a.get("model") or "gemini-flash-latest"
+        self.model = a.get("model") or "gemini-flash-lite-latest"
         self.timeout = a.get("timeout_s", 30)
         self.interval = a.get("interval_s", 60)
         self.prompt = a.get("prompt") or PROMPT

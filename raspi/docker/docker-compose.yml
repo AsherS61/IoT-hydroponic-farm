@@ -23,6 +23,7 @@ services:
       POSTGRES_DB: farm
       POSTGRES_USER: farm
       POSTGRES_PASSWORD: ${FARM_DB_PASSWORD:?set FARM_DB_PASSWORD in docker/.env}
+      FARM_DB_PASSWORD: change-me-db
       GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?set GRAFANA_DB_PASSWORD in docker/.env}
       TIMESCALEDB_TELEMETRY: "off"
       TS_TUNE_MEMORY: 1GB            # keep the auto-tuner modest on a shared Pi

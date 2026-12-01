@@ -120,7 +120,7 @@ notify:
 ai:                        # Gemini caption for each camera frame (terrarium/caption.py) -> Grafana camera panel
   enabled: true            # still off until the API key below is set on the Pi
   provider: gemini
-  model: gemini-flash-latest   # free tier; any Gemini model with image input works
+  model: gemini-flash-lite-latest  # free tier, always the current Lite model (or gemini-flash-latest: better, lower free limit)
   api_key_env: GEMINI_API_KEY  # free key: https://aistudio.google.com/apikey -> GEMINI_API_KEY=... in /etc/terrarium.env
   timeout_s: 30
   interval_s: 60           # at most one caption per this many seconds (free tier has a daily request limit)
@@ -140,3 +140,7 @@ maintenance:
   images_keep_days: 2                # 5 s @ 800x600 = ~0.8 GB/day on the SD card
   backup_prefix: "backups/"
   db_container: farm-db
+
+pi_sensors:
+  i2c_bus: 1
+  bh1750_bus: 3

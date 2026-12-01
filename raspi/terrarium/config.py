@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from pathlib import Path
 
 import yaml
@@ -21,7 +22,24 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
+def load_env(path: Path = ROOT / "docker" / ".env") -> None:
+    """Secrets from docker/.env (FARM_DB_PASSWORD, GEMINI_API_KEY, ...) so they live in one file.
+    Variables already set in the environment (e.g. /etc/terrarium.env via systemd) win."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.removeprefix("export ").split("=", 1)
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+            val = val[1:-1]
+        os.environ.setdefault(key.strip(), val)
+
+
 def load(path: str | Path | None = None) -> dict:
+    load_env()
     path = Path(path) if path else CONFIG_DIR / "config.yaml"
     cfg = yaml.safe_load(path.read_text())
     if TUNED_PATH.exists():
