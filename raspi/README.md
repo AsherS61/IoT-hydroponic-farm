@@ -65,7 +65,7 @@ the measured stages; the short caption appears under the image in the Grafana ca
 1. Free API key: https://aistudio.google.com/apikey
 2. Live run: `export GEMINI_API_KEY='...'` then `python -m terrarium.main`.
    Service: add `GEMINI_API_KEY=...` to `/etc/terrarium.env` and `sudo systemctl restart terrarium`.
-3. Dashboard: `cd docker && docker compose up -d` (recreates camimg with `nginx/view.html`).
+3. Dashboard: `cd docker && docker compose up -d` (recreates camimg with `nginx/www/view.html`).
    Check `http://<pi>:8081/view.html` and `http://<pi>:8081/caption.json`.
 
 Without the key nothing changes (one warning at start). Model/interval/prompt: `ai` block in `config.yaml`.

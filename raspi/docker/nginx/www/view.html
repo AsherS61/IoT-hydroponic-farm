@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- docker/nginx/www/view.html - Grafana camera panel (iframe): latest frame + Gemini caption. Served by the camimg container. -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Camera</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #181b1f; color: #ccccdc;   /* Grafana dark panel */
+               font: 12px/1.4 Inter, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  body { display: flex; flex-direction: column; gap: 6px; }
+  #img { flex: 1; min-height: 0; width: 100%; object-fit: contain; border-radius: 2px; }
+  #box { padding: 6px 8px; background: #22252b; border-left: 3px solid #73bf69; border-radius: 2px; }
+  #cap { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  #meta { margin-top: 3px; font-size: 10.5px; color: #8e8e9e; }
+  .stale #box { border-left-color: #ff9830; }
+  .stale #cap { color: #8e8e9e; }
+</style>
+</head>
+<body>
+<img id="img" alt="no image yet">
+<div id="box">
+  <div id="cap">Waiting for the first caption...</div>
+  <div id="meta"></div>
+</div>
+<script>
+const img = document.getElementById("img"), cap = document.getElementById("cap"), meta = document.getElementById("meta");
+async function refresh() {
+  img.src = "latest.jpg?t=" + Date.now();
+  try {
+    const r = await fetch("caption.json?t=" + Date.now(), {cache: "no-store"});
+    if (!r.ok) return;
+    const c = await r.json();
+    const t = new Date(c.time), old = (Date.now() - t) / 1000 > 600;
+    cap.textContent = c.caption;
+    cap.title = c.caption;                       // full text on hover when it is cut off
+    document.body.className = old ? "stale" : "";
+    meta.textContent = "Gemini · " + t.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) + (old ? " · old" : "");
+  } catch (e) { /* no caption yet */ }
+}
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>

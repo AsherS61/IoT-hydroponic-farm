@@ -86,7 +86,7 @@ services:
     volumes:
       - ../data:/data:ro                     # raspi/data (latest.jpg lives here)
       - ./nginx/camimg.conf:/etc/nginx/conf.d/default.conf:ro
-      - ./nginx/view.html:/www/view.html:ro   # camera panel page (image + Gemini caption)
+      - ./nginx/www:/www:ro                  # camera panel page view.html (folder mount: edits show up without a restart)
     logging: *small-logs
 
 volumes:
