@@ -1,6 +1,6 @@
 """Run the model on local image(s) and print per-hole results. No MQTT, no logs, no smoothing.
 
-  python -m tools.predict photo.jpg                 # uses config/rois.json calibration
+  python -m tools.predict photo.jpg                 # uses config/rois.json (crops to the lid first)
   python -m tools.predict photo.jpg --grid 2x4      # ignore calibration: 2x4 grid of ROIs over the image
   python -m tools.predict data/raw/ --json          # folder; one JSON object per image
   python -m tools.predict --demo                    # synthetic test image, no photo needed
@@ -11,6 +11,7 @@ Annotated images go to reports/predict/ (or --out DIR).
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ import numpy as np
 
 from terrarium import config as C
 from terrarium.stage import classify
-from terrarium.vision import Calibration, annotate, measure
+from terrarium.vision import Calibration, annotate, lid_view, measure
 
 IMG_EXT = {".jpg", ".jpeg", ".png"}
 
@@ -47,15 +48,20 @@ def demo_image(cal: Calibration) -> np.ndarray:
     return img
 
 
-def run(img, name: str, cal: Calibration, cfg: dict, out_dir: Path) -> dict:
+def run(img, name: str, cal: Calibration, cfg: dict, out_dir: Path, crop_lid: bool = True) -> dict | None:
     t = time.perf_counter()
+    if crop_lid:
+        img = lid_view(img, cal, cfg["vision"])
+        if img is None:
+            print(f"{name}: lid not found - skipped")
+            return None
     measures, mask = measure(img, cal, cfg["vision"])
     th = cfg["stage"]["thresholds_cm2"]
     stages = {m.hole: classify(m.area_cm2, th) for m in measures}
     ms = (time.perf_counter() - t) * 1000
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{Path(name).stem}_annotated.jpg"
-    cv2.imwrite(str(out_path), annotate(img, mask, cal, measures, stages))
+    cv2.imwrite(str(out_path), annotate(img, mask, cal, measures, stages, cfg["vision"]))
     return {"image": name, "size": [img.shape[1], img.shape[0]], "process_ms": round(ms, 1),
             "thresholds_cm2": th, "annotated": str(out_path),
             "holes": [{**m.to_dict(), "stage": stages[m.hole]} for m in measures]}
@@ -92,7 +98,7 @@ def main() -> None:
     jobs: list[tuple[str, np.ndarray]] = []
     if args.demo:
         cal0 = grid_calibration((600, 800), *map(int, args.grid.split("x")), px_per_cm) if args.grid else base
-        jobs.append(("demo.jpg", demo_image(Calibration(px_per_cm, cal0.holes, cal0.image_size))))
+        jobs.append(("demo.jpg", demo_image(dataclasses.replace(cal0, px_per_cm=px_per_cm))))
     for p in map(Path, args.inputs):
         files = sorted(f for f in p.iterdir() if f.suffix.lower() in IMG_EXT) if p.is_dir() else [p]
         for f in files:
@@ -106,8 +112,10 @@ def main() -> None:
         if args.grid:
             cal = grid_calibration(img.shape, *map(int, args.grid.split("x")), px_per_cm)
         else:
-            cal = Calibration(px_per_cm, base.holes, base.image_size)
-        res = run(img, name, cal, cfg, out_dir)
+            cal = dataclasses.replace(base, px_per_cm=px_per_cm)
+        res = run(img, name, cal, cfg, out_dir, crop_lid=name != "demo.jpg")   # demo is already lid-shaped
+        if res is None:
+            continue
         print(json.dumps(res)) if args.json else print_table(res)
         if args.show:
             cv2.imshow(name, cv2.imread(res["annotated"]))

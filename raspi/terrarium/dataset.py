@@ -10,7 +10,7 @@ from pathlib import Path
 
 import cv2
 
-from .stage import STAGES
+from .stage import LEGACY, STAGES
 from .vision import Calibration, measure
 
 LABEL_FIELDS = ["image", "hole", "plant_id", "variety", "label", "area_cm2", "coverage"]
@@ -56,6 +56,7 @@ def read_labels(path: Path) -> list[dict]:
         r["hole"] = int(r["hole"])
         r["area_cm2"] = float(r["area_cm2"] or 0)
         r["coverage"] = float(r["coverage"] or 0)
+        r["label"] = LEGACY.get(r["label"], r["label"])
     return rows
 
 
@@ -77,6 +78,9 @@ def recompute(rows: list[dict], raw_dir: Path, cal: Calibration, vcfg: dict) -> 
         img = cv2.imread(str(raw_dir / name))
         if img is None:
             continue                      # keep the stored values
+        img = lid_view(img, cal, vcfg)
+        if img is None:
+            continue                      # lid not found: keep the stored values
         ms = {m.hole: m for m in measure(img, cal, vcfg)[0]}
         for r in rs:
             if r["hole"] in ms:

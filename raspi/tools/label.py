@@ -1,4 +1,4 @@
-"""Label hole crops: 0 empty, 1 seedling, 2 vegetative, 3 mature, s skip, b back, q quit.
+"""Label hole crops: 0 empty, 1 growing, 2 ready (to harvest), s skip, b back, q quit.
 
   python -m tools.label                    # all images in data/raw
   python -m tools.label --every 5          # only every 5th frame (neighbouring frames are near-identical)
@@ -16,7 +16,7 @@ import numpy as np
 from terrarium import config as C
 from terrarium.dataset import Sessions, append_label, read_labels
 from terrarium.stage import STAGES, classify
-from terrarium.vision import Calibration, crop_hole, measure, overlay_mask, scale_calibration
+from terrarium.vision import Calibration, crop_hole, lid_view, measure, overlay_mask, scale_calibration
 
 KEYS = {ord(str(i)): s for i, s in enumerate(STAGES)}
 
@@ -44,6 +44,11 @@ def main() -> None:
         if p not in cache:
             cache.clear()
             img = cv2.imread(str(p))
+            img = lid_view(img, cal, cfg["vision"]) if img is not None else None
+            if img is None:
+                print(f"{p.name}: unreadable or lid not found - skipped")
+                i += 1
+                continue
             ms, mask = measure(img, cal, cfg["vision"])
             cache[p] = (img, mask, {m.hole: m for m in ms}, scale_calibration(cal, img.shape))
         img, mask, ms, scal = cache[p]
@@ -57,7 +62,7 @@ def main() -> None:
         guess = classify(m.area_cm2, cfg["stage"]["thresholds_cm2"])
         info = f"{i + 1}/{len(todo)} {p.name} #{hid} {plant or '-'} {m.area_cm2:.0f}cm2 guess={guess}"
         cv2.putText(vis, info, (5, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1, cv2.LINE_AA)
-        cv2.imshow("label: 0 empty 1 seedling 2 vegetative 3 mature  s skip b back q quit", vis)
+        cv2.imshow("label: 0 empty 1 growing 2 ready  s skip b back q quit", vis)
         k = cv2.waitKey(0) & 0xFF
         if k in KEYS:
             append_label(labels_path, {"image": p.name, "hole": hid, "plant_id": plant, "variety": variety,

@@ -3,7 +3,7 @@
 The Pi runs Mosquitto and one MQTT receiver (`terrarium/receiver.py`) for both boards. The
 ESP32-CAM auto-captures every `capture.interval_s` (the receiver sets this when the camera comes
 online); for every JPEG the Pi measures the green area in each of the 8 planting holes (OpenCV HSV
-segmentation) and classifies each hole as `empty | seedling | vegetative | mature`.
+segmentation) and classifies each hole as `empty | growing | ready` (ready to harvest).
 Results are logged to `logs/*.jsonl` and published back to MQTT.
 Camera topics and commands match the firmware in `../Esp32-CAM/src/main.cpp` (`esp32cam/*`).
 It also receives the tank monitor (`../esp32-controller/Sensor_Node`, `tank/*`): TDS/EC and two
@@ -16,7 +16,7 @@ Design rationale: `../CONTEXT/camera-ai-plan.md`.
 ```
 terrarium/      pipeline package
   config.py       config.yaml + tuned.yaml loader
-  vision.py       HSV green mask, per-hole area/coverage, annotated image
+  vision.py       lid detection + crop (find_lid, LidView), HSV green mask, per-hole area/coverage, annotated image
   stage.py        thresholds -> stage, K-reading smoothing
   receiver.py     the one MQTT receiver for both boards (paho-mqtt 1.x/2.x):
                     esp32cam/image -> data/raw/ + data/latest.jpg + queue for the pipeline
@@ -66,15 +66,17 @@ python -m terrarium.receiver                      # receiver only: save images +
 ## Training workflow (all commands from `raspi/`)
 1. **Calibrate** (once per camera position): photo with a ruler on the lid →
    `python -m tools.calibrate data/raw/<ruler>.jpg --ref-cm 10` → writes `config/rois.json`.
-   (`config/rois.json` currently holds the 6 plant holes (1, 2, 4, 5, 6, 7) of the lid, laid out from a phone photo
-   assuming the 54 x 39 cm lid fills the frame width (768 px -> 14.22 px/cm); holes 3 and 8 are wiring/pump. Re-calibrate once the camera is mounted.)
+   **Not needed with the current `config/rois.json`**, which is in *lid coordinates* (`"frame": "lid"`):
+   every frame is cropped to the lid automatically (`vision.find_lid` → straightened 54×39 cm lid at
+   10 px/cm), so the camera position does not matter. Plant holes 1, 2, 4, 5, 6, 7; holes 3 and 8 are
+   wiring/pump. Running `tools.calibrate` replaces it with camera-pixel ROIs (old behaviour).
 2. **Tune HSV**: `python -m tools.tune_hsv data/raw/` → `s` saves to `config/tuned.yaml`.
 3. **Collect**: set `capture.interval_s: 60`, run `python -m terrarium.main`. Give every plant an ID,
    move plants between holes between sessions, vary lighting. Record each session in
    `data/sessions.csv` (`session_id,start,end,hole,plant_id,variety`, times like `2026-11-26T10:00:00`).
-4. **Label**: `python -m tools.label --every 5` → keys `0-3`, `s` skip, `b` back → `data/labels.csv`.
+4. **Label**: `python -m tools.label --every 5` → keys `0` empty, `1` growing, `2` ready, `s` skip, `b` back → `data/labels.csv`.
 5. **Fit**: `python -m tools.fit_thresholds` → plant-level 60/40 split (`data/split.json`),
-   grid-searches `t0<t1<t2` on the fit split, saves to `config/tuned.yaml`.
+   grid-searches `t_empty < t_ready` on the fit split, saves to `config/tuned.yaml`.
 6. **Evaluate**: `python -m tools.evaluate` → `reports/metrics.md`, `confusion_matrix.png`,
    `gallery/{correct,incorrect}.jpg` (test split only).
 7. **FPS / latency** (camera online): `python -m tools.bench_mqtt -n 100` (command → image → result)

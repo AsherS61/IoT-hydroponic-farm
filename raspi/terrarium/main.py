@@ -16,8 +16,8 @@ import cv2
 
 from . import config as C
 from .events import Emitter
-from .stage import StageSmoother, classify
-from .vision import Calibration, annotate, decode_jpeg, measure
+from .stage import READY, StageSmoother, classify
+from .vision import Calibration, LidView, annotate, decode_jpeg, measure
 
 log = logging.getLogger("terrarium")
 IMG_EXT = {".jpg", ".jpeg", ".png"}
@@ -27,18 +27,25 @@ class Pipeline:
     def __init__(self, cfg: dict, emitter: Emitter):
         self.cfg = cfg
         self.cal = Calibration.load(C.path(cfg, "rois"))
+        self.lid = LidView(self.cal, cfg["vision"])     # crops each frame to the lid (rois.json frame="lid")
         self.thresholds = cfg["stage"]["thresholds_cm2"]
         self.smoother = StageSmoother(cfg["stage"]["smoothing_k"])
         self.emitter = emitter
+        self.send_cloud = emitter.cloud                  # run_live swaps in Receiver.send_cloud (db outbox or MQTT)
         self.raw_dir = C.path(cfg, "raw")
         self.ann_dir = C.path(cfg, "annotated")
         for d in (self.raw_dir, self.ann_dir):
             d.mkdir(parents=True, exist_ok=True)
 
     def process(self, img, frame_id: str, save_raw_jpeg: bytes | None = None, timings: dict | None = None,
-                image_key: str | None = None) -> dict:
+                image_key: str | None = None) -> dict | None:
         t0 = time.perf_counter()
-        measures, mask = measure(img, self.cal, self.cfg["vision"])
+        view = self.lid(img)                             # straightened lid (or the frame for camera ROIs)
+        if view is None:
+            log.warning("%s: lid not found and no fallback corners - frame skipped", frame_id)
+            self.emitter.emit("events", {"type": "lid_not_found", "frame_id": frame_id})
+            return None
+        measures, mask = measure(view, self.cal, self.cfg["vision"])
         stages: dict[int, str] = {}
         for m in measures:
             raw = classify(m.area_cm2, self.thresholds)
@@ -49,7 +56,7 @@ class Pipeline:
             if prev is not None:
                 self.emitter.emit("events", {"type": "stage_change", "frame_id": frame_id,
                                              "hole": m.hole, "from": prev, "to": smoothed})
-                if smoothed == "mature":
+                if smoothed == READY:
                     self.emitter.alert("info", m.hole, f"Hole #{m.hole} ready to harvest",
                                        frame_id=frame_id, area_cm2=m.area_cm2)
         proc_ms = (time.perf_counter() - t0) * 1000
@@ -60,16 +67,16 @@ class Pipeline:
             item[f"hole{m.hole}_stage"] = stages[m.hole]
             item[f"hole{m.hole}_area_cm2"] = round(m.area_cm2, 2)
             item[f"hole{m.hole}_coverage"] = round(m.coverage, 4)
-        self.emitter.cloud("vision", item)
+        self.send_cloud("vision", item)
 
         if save_raw_jpeg is not None:
             (self.raw_dir / f"{frame_id}.jpg").write_bytes(save_raw_jpeg)
-        cv2.imwrite(str(self.ann_dir / f"{frame_id}.jpg"), annotate(img, mask, self.cal, measures, stages))
+        cv2.imwrite(str(self.ann_dir / f"{frame_id}.jpg"), annotate(view, mask, self.cal, measures, stages, self.cfg["vision"]))
 
         timings = {**(timings or {}), "process_ms": round(proc_ms, 1)}
-        self.emitter.emit("events", {"type": "cycle", "frame_id": frame_id, **timings})
-        log.info("%s  %s  (%.0f ms)", frame_id,
-                 " ".join(f"#{h}:{s}" for h, s in sorted(stages.items())), proc_ms)
+        self.emitter.emit("events", {"type": "cycle", "frame_id": frame_id, "lid": self.lid.source, **timings})
+        log.info("%s  %s  (lid %s, %.0f ms)", frame_id,
+                 " ".join(f"#{h}:{s}" for h, s in sorted(stages.items())), self.lid.source, proc_ms)
         return {"measures": measures, "stages": stages, "timings": timings}
 
 
@@ -95,6 +102,7 @@ def run_live(cfg: dict, once: bool) -> None:
     rx = Receiver(cfg, set_camera_interval=not once, tank=tank)
     pipe = Pipeline(cfg, Emitter(cfg, C.path(cfg, "logs"), publish=rx.publish))
     rx.emitter = pipe.emitter
+    pipe.send_cloud = rx.send_cloud              # hydro/vision follows db.cloud_sync like water/env/status
     rx.start()                                   # one connection: camera + tank
     cap = cfg["capture"]
     # Alert if no image arrives for this long (camera online but silent, or offline)

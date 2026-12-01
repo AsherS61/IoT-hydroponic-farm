@@ -20,7 +20,7 @@ import time
 from terrarium import config as C
 from terrarium.receiver import Receiver
 from terrarium.stage import classify
-from terrarium.vision import Calibration, decode_jpeg, measure
+from terrarium.vision import Calibration, decode_jpeg, lid_view, measure
 
 
 def _size(jpeg: bytes) -> list[int] | None:
@@ -83,7 +83,8 @@ def main() -> None:
                 t = time.perf_counter()
                 img = decode_jpeg(jpeg)
                 size = [img.shape[1], img.shape[0]]
-                ms, _ = measure(img, cal, cfg["vision"])
+                view = lid_view(img, cal, cfg["vision"])
+                ms, _ = measure(view, cal, cfg["vision"]) if view is not None else ([], None)
                 [classify(m.area_cm2, cfg["stage"]["thresholds_cm2"]) for m in ms]
                 proc = (time.perf_counter() - t) * 1000
                 rtt = (t_recv - t_cmd) * 1000

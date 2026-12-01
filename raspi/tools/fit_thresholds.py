@@ -1,4 +1,4 @@
-"""Train the stage classifier: fit area thresholds t0 < t1 < t2 on the fit split.
+"""Train the stage classifier: fit area thresholds t_empty < t_ready on the fit split.
 
   python -m tools.fit_thresholds                 # new plant-level split (seed 0), fit, save
   python -m tools.fit_thresholds --keep-split    # reuse data/split.json
@@ -20,27 +20,25 @@ from terrarium.stage import STAGES
 from terrarium.vision import Calibration
 
 
-def fit(areas: np.ndarray, y: np.ndarray, max_candidates: int = 120) -> tuple[list[float], float]:
-    """Exhaustive search over cut points using cumulative class counts (O(c^3), vectorised)."""
+def fit(areas: np.ndarray, y: np.ndarray, max_candidates: int = 400) -> tuple[list[float], float]:
+    """Exhaustive search over the 2 cut points (empty|growing|ready) using cumulative class
+    counts (O(c^2), vectorised)."""
+    assert len(STAGES) == 3, STAGES
     u = np.unique(areas)
     cands = (u[:-1] + u[1:]) / 2 if len(u) > 1 else u
     if len(cands) > max_candidates:
         cands = np.unique(np.quantile(areas, np.linspace(0, 1, max_candidates)))
     cands = np.unique(np.concatenate([[u.min() - 1e-6], cands, [u.max() + 1e-6]]))
     # cum[k][i] = #samples of class k with area < cands[i]
-    cum = np.stack([(areas[y == k][None, :] < cands[:, None]).sum(1) for k in range(4)])
-    tot = np.array([(y == k).sum() for k in range(4)])
-    i0, i1, i2 = np.ix_(range(len(cands)), range(len(cands)), range(len(cands)))
-    correct = (cum[0][i0]
-               + (cum[1][i1] - cum[1][i0])
-               + (cum[2][i2] - cum[2][i1])
-               + (tot[3] - cum[3][i2]))
-    valid = (i0 <= i1) & (i1 <= i2)
-    correct = np.where(valid, correct, -1)
+    cum = np.stack([(areas[y == k][None, :] < cands[:, None]).sum(1) for k in range(3)])
+    tot = np.array([(y == k).sum() for k in range(3)])
+    i0, i1 = np.ix_(range(len(cands)), range(len(cands)))
+    correct = cum[0][i0] + (cum[1][i1] - cum[1][i0]) + (tot[2] - cum[2][i1])
+    correct = np.where(i0 <= i1, correct, -1)
     # prefer the widest margins among ties: take the median of all best combos
     best = np.argwhere(correct == correct.max())
-    a, b, c = best[len(best) // 2]
-    return [round(float(cands[a]), 2), round(float(cands[b]), 2), round(float(cands[c]), 2)], correct.max() / len(y)
+    a, b = best[len(best) // 2]
+    return [round(float(cands[a]), 2), round(float(cands[b]), 2)], correct.max() / len(y)
 
 
 def main() -> None:

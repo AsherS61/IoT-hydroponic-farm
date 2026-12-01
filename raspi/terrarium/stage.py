@@ -3,18 +3,21 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 
-STAGES = ["empty", "seedling", "vegetative", "mature"]
+STAGES = ["empty", "growing", "ready"]       # ready = ready to harvest
+READY = STAGES[-1]
+# Old 4-stage labels (labels.csv written before the switch) map onto the new stages
+LEGACY = {"seedling": "growing", "vegetative": "growing", "mature": "ready"}
 
 
 def classify(area_cm2: float, thresholds: list[float]) -> str:
-    t0, t1, t2 = thresholds
-    if area_cm2 < t0:
-        return "empty"
-    if area_cm2 < t1:
-        return "seedling"
-    if area_cm2 < t2:
-        return "vegetative"
-    return "mature"
+    """thresholds = [t_empty, t_ready] in cm2: < t_empty empty, < t_ready growing, else ready."""
+    if len(thresholds) != len(STAGES) - 1:
+        raise ValueError(f"stage.thresholds_cm2 needs {len(STAGES) - 1} values for {STAGES}, got {thresholds} "
+                         "(an old 3-value entry in config/tuned.yaml? rerun tools.fit_thresholds)")
+    for stage, t in zip(STAGES, thresholds):
+        if area_cm2 < t:
+            return stage
+    return READY
 
 
 class StageSmoother:

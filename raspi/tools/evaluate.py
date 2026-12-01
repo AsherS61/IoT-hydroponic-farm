@@ -21,15 +21,18 @@ from sklearn.metrics import accuracy_score, classification_report, confusion_mat
 from terrarium import config as C
 from terrarium.dataset import group_of, load_split, read_labels, recompute
 from terrarium.stage import STAGES, classify
-from terrarium.vision import Calibration, crop_hole, measure, overlay_mask, scale_calibration
+from terrarium.vision import Calibration, crop_hole, lid_view, measure, overlay_mask, scale_calibration
 
 
 def processing_fps(images, cal, cfg, thresholds, repeats: int) -> dict:
     ts = []
     for _ in range(repeats):
         for img in images:
-            t = time.perf_counter()
-            ms, _ = measure(img, cal, cfg["vision"])
+            t = time.perf_counter()                 # includes lid detection + crop, like the live pipeline
+            view = lid_view(img, cal, cfg["vision"])
+            if view is None:
+                continue
+            ms, _ = measure(view, cal, cfg["vision"])
             [classify(m.area_cm2, thresholds) for m in ms]
             ts.append((time.perf_counter() - t) * 1000)
     ts.sort()
@@ -45,6 +48,7 @@ def gallery(rows, raw_dir, cal, cfg, out_dir, n: int = 24) -> None:
         tiles = []
         for r in sel[:n]:
             img = cv2.imread(str(raw_dir / r["image"]))
+            img = lid_view(img, cal, cfg["vision"]) if img is not None else None
             if img is None:
                 continue
             _, mask = measure(img, cal, cfg["vision"])
@@ -94,12 +98,12 @@ def main() -> None:
 
     fig, ax = plt.subplots(figsize=(5, 4.4))
     ax.imshow(cm, cmap="Blues")
-    ax.set_xticks(range(4), STAGES, rotation=30)
-    ax.set_yticks(range(4), STAGES)
+    ax.set_xticks(range(len(STAGES)), STAGES, rotation=30)
+    ax.set_yticks(range(len(STAGES)), STAGES)
     ax.set_xlabel("predicted")
     ax.set_ylabel("true")
-    for i in range(4):
-        for j in range(4):
+    for i in range(len(STAGES)):
+        for j in range(len(STAGES)):
             ax.text(j, i, cm[i, j], ha="center", va="center", color="white" if cm[i, j] > cm.max() / 2 else "black")
     ax.set_title(f"Growth stage - test split (n={len(rows)})")
     fig.tight_layout()

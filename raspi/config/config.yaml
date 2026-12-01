@@ -2,6 +2,9 @@
 # Values written by the tools (tune_hsv.py, fit_thresholds.py) go to
 # config/tuned.yaml, which is deep-merged on top of this file.
 # Calibration (px_per_cm + hole ROIs) lives in config/rois.json (calibrate.py).
+#
+# MERGED 2026-12-01: friend's new vision/stage settings (cell ROI, lid detection, 3 stages)
+# + the db/maintenance/cloud blocks from the previous Pi config (Grafana / TimescaleDB).
 
 mqtt:
   host: localhost          # Mosquitto runs on the Pi itself
@@ -23,7 +26,7 @@ topics:
   tank_data: tank/data              # ESP32-S3 -> Pi  : JSON every 5 s + on float change: TDS/EC, 2 float switches,
                                     #                   light_lux, air_temp_c, humidity_pct, pressure_hpa, rain* (null = no sensor)
   tank_status: tank/status          # ESP32-S3 -> Pi  : online/offline (retained, LWT)
-  tank_cmd: tank/cmd                # Pi -> ESP32-S3  : "cal <ppm>" | "temp <C>" | "reset"
+  tank_cmd: tank/cmd                # Pi -> ESP32-S3  : "cal <ppm>" | "temp <C>" | "reset" | "pump ..."
 
 cloud:
   # DynamoDB items on hydro/*. The Mosquitto bridge on the Pi (/etc/mosquitto/conf.d, AWS IoT Core,
@@ -84,11 +87,24 @@ vision:
   yellow_upper: [30, 255, 255]
   open_kernel: 3
   close_kernel: 5
+  roi: cell                # cell: each lid pixel counts for its nearest plant hole (whole canopy, no overlap)
+                           # circle: only the circle of radius r in rois.json (area capped at pi*r^2)
+  cell_max_cm: 15          # cell mode: ignore green further than this from every hole
+  core_cm: 4               # only count green connected to within this radius of the hole centre
+                           # (an empty hole next to a big plant stays empty); 0 = count all green
+  bridge_cm: 1.5           # leaf pieces closer than this count as one plant (loose lettuce leaves)
+  lid:                     # used when config/rois.json has "frame": "lid" (holes in lid coordinates)
+    rotate_180: false      # true if the camera sees the lid upside down (wiring holes 3/8 on the LEFT)
+    max_tilt_deg: 15       # lid edges must be within this angle of the frame axes
+    min_contrast: 25       # lid must be this much brighter (V, 0-255) than what is next to its edge
+    aspect_tol: 0.25       # detected long/short side ratio within 25% of rois.json lid_cm
+    min_area_frac: 0.2     # lid must cover at least 20% of the frame
 
 stage:
-  # area_cm2 cut points t0 < t1 < t2 -> empty | seedling | vegetative | mature
-  # Placeholder values: replace by running tools/fit_thresholds.py
-  thresholds_cm2: [1.0, 15.0, 100.0]
+  # area_cm2 cut points [t_empty, t_ready] -> empty (< t_empty) | growing | ready to harvest (>= t_ready)
+  # Hand-set from one frame (vision.roi=cell, lid crop): small plants ~80-100 cm2 = growing,
+  # big lettuces ~230-270 cm2 = ready. Replace by labelling + tools/fit_thresholds.py.
+  thresholds_cm2: [5.0, 200.0]
   smoothing_k: 3           # a stage changes only after K consecutive agreeing readings
 
 ai:
@@ -106,7 +122,7 @@ db:
   user: farm
   password_env: FARM_DB_PASSWORD     # same value as in docker/.env
   flush_interval_s: 5                # how often rows are written (dashboard delay)
-  cloud_sync: outbox                 # outbox = local DB -> DynamoDB with retry | mqtt = old IoT bridge path
+  cloud_sync: mqtt                   # outbox = local DB -> DynamoDB with retry | mqtt = old IoT bridge path
   sync_interval_s: 10
 
 maintenance:

@@ -5,3 +5,5 @@ pyyaml
 scikit-learn
 matplotlib
 boto3                         # image upload to S3 (cloud.s3_bucket)
+psycopg[binary]               # local TimescaleDB store (terrarium/db.py); without it the DB is skipped
+smbus2                        # Pi I2C weather sensors (BH1750, AHT20, BMP280) in receiver.py
