@@ -112,7 +112,7 @@ notify:
   discord:                 # every alert (tank LOW, TDS, pump, camera/node offline, harvest) -> a Discord channel
     enabled: true          # still off until the webhook URL below is set on the Pi
     webhook_env: DISCORD_WEBHOOK_URL   # put DISCORD_WEBHOOK_URL=... in /etc/terrarium.env, never commit it
-    min_level: info        # info = everything | warning = only problems (no pump ON/OFF, back-online ...)
+    min_level: warning     # warning = only problems/errors (default) | info = also pump ON/OFF, back-online ...
     attach_image: true     # "ready to harvest" posts include the annotated frame
     dedupe_s: 120          # the same message again within this many seconds is not re-sent
     username: Hydroponic Farm

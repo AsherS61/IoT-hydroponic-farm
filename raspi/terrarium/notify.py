@@ -21,7 +21,7 @@ config.yaml:
       discord:
         enabled: true
         webhook_env: DISCORD_WEBHOOK_URL
-        min_level: info        # info | warning | critical
+        min_level: warning     # info | warning | error/critical
         attach_image: true     # "ready to harvest" alerts carry the annotated frame
         dedupe_s: 120          # same text again within this many seconds is not re-sent
         username: Hydroponic Farm
@@ -43,10 +43,11 @@ from pathlib import Path
 
 log = logging.getLogger("terrarium.notify")
 
-LEVELS = {"info": 0, "warning": 1, "critical": 2}
+LEVELS = {"info": 0, "warning": 1, "error": 2, "critical": 2}
 STYLE = {  # level -> (embed title, embed colour)
     "info": ("ℹ️ Info", 0x2ECC71),
     "warning": ("⚠️ Warning", 0xF1C40F),
+    "error": ("🚨 Error", 0xE74C3C),
     "critical": ("🚨 Critical", 0xE74C3C),
 }
 MAX_IMAGE_BYTES = 8 * 1024 * 1024   # Discord's upload limit for a server without boosts
@@ -56,7 +57,7 @@ USER_AGENT = "DiscordBot (terrarium-notify, 1.0)"
 
 
 class DiscordNotifier:
-    def __init__(self, url: str, *, min_level: str = "info", dedupe_s: float = 120,
+    def __init__(self, url: str, *, min_level: str = "warning", dedupe_s: float = 120,
                  attach_image: bool = True, username: str = "Hydroponic Farm",
                  device: str | None = None, max_queue: int = 100, timeout_s: float = 10):
         self.url = url
@@ -87,9 +88,9 @@ class DiscordNotifier:
         if not url.startswith(("https://", "http://")):
             log.warning("Discord alerts off: %s is not a URL", env)
             return None
-        log.info("Discord alerts on (min level %s)", d.get("min_level", "info"))
+        log.info("Discord alerts on (min level %s)", d.get("min_level", "warning"))
         return cls(url,
-                   min_level=d.get("min_level", "info"),
+                   min_level=d.get("min_level", "warning"),
                    dedupe_s=float(d.get("dedupe_s", 120)),
                    attach_image=bool(d.get("attach_image", True)),
                    username=d.get("username", "Hydroponic Farm"),
